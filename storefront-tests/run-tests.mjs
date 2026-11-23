@@ -389,6 +389,7 @@ function makeFake({ session = null, roles = [], db = fixtures() } = {}) {
           if (a === "start") return { data: { success: true, key_id: "rzp_test_fixture", razorpay_order_id: "order_FIXTURE01", amount: 4000, currency: "INR", order_number: "TM-TEST-0001" }, error: null };
           if (a === "reconcile") return { data: { success: true, checked: 1, paid: 0, expired: 0, waiting: 1, errors: 0, refund_needed: [{ order_number: "TM-PAID-CANCELLED" }] }, error: null };
           if (a === "verify") return { data: fake.verifyResult || { success: true, paid: true, payment_status: "paid" }, error: null };
+          if (a === "abandon") return { data: fake.abandonResult || { success: true, cancelled: true }, error: null };
           return { data: { error: "unknown" }, error: null };
         }
         if (fn === "create-order")
@@ -1292,7 +1293,7 @@ test("online payment: Razorpay opens with the server's order and amount; the ord
   assert.equal(rzp.o.order_id, "order_FIXTURE01", "Razorpay order created by the server");
   assert.equal(rzp.o.amount, 4000, "amount from the server, not the browser");
   assert.equal(rzp.o.key, "rzp_test_fixture");
-  assert.match($("confirmPayLabel").textContent, /Waiting for online payment/);
+  assert.equal($("confirmOverlay").classList.contains("open"), false, "no order confirmation before a verified payment");
   await rzp.o.handler({ razorpay_order_id: "order_FIXTURE01", razorpay_payment_id: "pay_FIXTURE01", razorpay_signature: "sig" });
   const v = fake.invokes.find((i) => i.fn === "payment-ops" && i.body.action === "verify");
   assert.deepEqual([v.body.razorpay_order_id, v.body.razorpay_payment_id, v.body.razorpay_signature], ["order_FIXTURE01", "pay_FIXTURE01", "sig"]);
@@ -1310,14 +1311,33 @@ test("online payment: a browser 'success' that the server cannot confirm is neve
   assert.match(env.alerts.at(-1), /confirming your payment/i);
 });
 
-test("online payment: closing Razorpay keeps the order waiting; My orders offers Pay now, which reopens payment", async () => {
+test("online payment: closing Razorpay cancels the unpaid attempt on the server and gives the basket back; nothing is confirmed", async () => {
   const { w, $, fake, env } = await readyCheckout();
   $("pay_online").checked = true;
   await w.placeOrder();
   await until(() => env.rzp.length === 1);
-  env.rzp[0].o.modal.ondismiss();
-  assert.equal($("confirmPayLabel").textContent, "Waiting for online payment");
-  assert.match(env.alerts.at(-1), /Payment not completed.*pay from My orders/);
+  await env.rzp[0].o.modal.ondismiss();
+  assert.ok(fake.invokes.some((i) => i.fn === "payment-ops" && i.body.action === "abandon"), "server asked to cancel the unpaid attempt");
+  assert.equal($("confirmOverlay").classList.contains("open"), false, "no confirmation for an unpaid order");
+  await until(() => /Nothing was charged and your items are back in your basket/.test(env.alerts.at(-1) || ""));
+});
+
+test("online payment: if Razorpay cannot start (gateway error), the server restores the basket and the customer sees why", async () => {
+  const { w, $, fake, env } = await readyCheckout();
+  const orig = fake.client.functions.invoke.bind(fake.client.functions);
+  fake.client.functions.invoke = async (fn, opts = {}) => {
+    if (fn === "payment-ops" && opts.body?.action === "start") { fake.invokes.push({ fn, body: opts.body }); return { data: { error: "Online payment is temporarily unavailable. Nothing was charged and your items are back in your basket. Please choose Cash on Delivery or try again later.", restored: true }, error: null }; }
+    return orig(fn, opts);
+  };
+  $("pay_online").checked = true;
+  await w.placeOrder();
+  await until(() => /temporarily unavailable/.test(env.alerts.at(-1) || ""));
+  assert.equal(env.rzp.length, 0, "Razorpay never opened");
+  assert.equal($("confirmOverlay").classList.contains("open"), false);
+});
+
+test("online payment (My orders): an unpaid order still offers Pay now, which reopens payment", async () => {
+  const { w, $, fake, env } = await readyCheckout();
   fake.db.orders = [{ id: uid(777), user_id: USER, order_number: "TM-TEST-0001", status: "pending", payment_method: "razorpay", payment_status: "pending", subtotal_paise: 4000, delivery_fee_paise: 0, total_paise: 4000, placed_at: "2026-11-18T06:00:00Z", delivery_date: "2026-12-01", delivery_type: "advance" },
     { id: uid(778), user_id: USER, order_number: "TM-TEST-0002", status: "pending", payment_method: "cod", payment_status: "pending", subtotal_paise: 4000, delivery_fee_paise: 0, total_paise: 4000, placed_at: "2026-11-17T06:00:00Z", delivery_date: "2026-12-01", delivery_type: "advance" }];
   fake.db.order_items = [];
@@ -1327,7 +1347,7 @@ test("online payment: closing Razorpay keeps the order waiting; My orders offers
   assert.match($("ordersBody").textContent, /Online · awaiting payment/);
   assert.match($("ordersBody").textContent, /Cash on delivery/);
   buttons[0].click();
-  await until(() => env.rzp.length === 2);
+  await until(() => env.rzp.length === 1);
   assert.equal(fake.invokes.filter((i) => i.fn === "payment-ops" && i.body.action === "start").at(-1).body.order_id, uid(777));
 });
 

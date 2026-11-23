@@ -1373,3 +1373,16 @@ test("free offers: choosing then removing works repeatedly in one session (remov
   }
   assert.equal((await one(`select free_offer_id from public.carts where user_id=$1`, [U.other])).free_offer_id, null);
 });
+
+test("payment safety: unpaid online orders never reach the packer queue; paid online and COD orders do", async () => {
+  const unpaid = await placeV3(U.other, ADDR2, { [V.t1k]: 1 }, "razorpay");
+  const cod = await placeV3(U.other, ADDR2, { [V.t1k]: 1 }, "cod");
+  const q = await as(U.packer, async () => (await one(`select public.packer_queue() r`)).r, { role: "authenticated", now: NOW });
+  const ids = q.map((o) => o.id);
+  assert.ok(!ids.includes(unpaid.order_id), "unpaid online order hidden from packers");
+  assert.ok(ids.includes(cod.order_id), "COD order still visible");
+  await attach(U.other, unpaid.order_id, "order_PQtest00001", unpaid.total_paise);
+  await pay({ event: "evt_pq_1", rzpOrder: "order_PQtest00001", rzpPay: "pay_PQtest00001", amount: unpaid.total_paise, outcome: "captured" });
+  const q2 = await as(U.packer, async () => (await one(`select public.packer_queue() r`)).r, { role: "authenticated", now: NOW });
+  assert.ok(q2.map((o) => o.id).includes(unpaid.order_id), "visible once verified paid");
+});

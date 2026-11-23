@@ -4,6 +4,8 @@
 //   start      -> creates (or reuses) the Razorpay order for the customer's own unpaid online order, for the total the
 //                 SERVER calculated, and returns only what Razorpay Checkout needs (public key id, order id, amount)
 //   verify     -> checks the checkout signature AND fetches the payment from Razorpay; only then records it
+//   abandon    -> the customer closed or failed the payment: if Razorpay holds no payment for it, the unpaid order is
+//                 cancelled now, its items and chosen free item go back to the basket (nothing was charged)
 //   reconcile  -> admin/manager: applies missed payments from Razorpay and expires unpaid orders after the
 //                 payment window (their items go back to the customer's basket)
 // The browser can never mark an order paid. Secrets (Supabase function secrets only): RAZORPAY_KEY_ID,
@@ -90,6 +92,17 @@ Deno.serve(async (req) => {
         .eq("order_id", orderId).eq("provider", "razorpay").order("created_at").limit(1).maybeSingle();
       return data;
     };
+    // Cancels an unpaid online order (items back to the basket) and restores the free item the customer had chosen.
+    const releaseUnpaid = async (orderId: string, reason: string) => {
+      const { data: gift } = await db.from("order_items").select("promo_id").eq("order_id", orderId).eq("promo_type", "free_item").limit(1).maybeSingle();
+      const { error } = await db.rpc("expire_unpaid_online_order", { p_order_id: orderId, p_reason: reason });
+      if (error) { console.error("release unpaid order failed", error.code); return false; }
+      if (gift?.promo_id) {
+        const { data: offer } = await db.from("free_offers").select("id").eq("id", gift.promo_id).eq("is_enabled", true).maybeSingle();
+        if (offer) await db.from("carts").update({ free_offer_id: offer.id }).eq("user_id", user.id);
+      }
+      return true;
+    };
     // Applies any captured/authorized payment Razorpay holds for this Razorpay order (missed callback or webhook).
     const syncFromRazorpay = async (rzpOrder: string, source: string) => {
       const r = await razorpay("GET", `orders/${encodeURIComponent(rzpOrder)}/payments`, keyId, keySecret);
@@ -122,7 +135,11 @@ Deno.serve(async (req) => {
         });
         if (!r.ok || typeof r.data.id !== "string") {
           console.error("razorpay order create failed", r.status, (r.data.error as { code?: string } | undefined)?.code);
-          return reply({ error: "Could not start the payment. Please try again." }, 502);
+          // Nothing was charged: cancel this attempt now and give the basket back, so no unpaid order lingers.
+          await releaseUnpaid(order.id, "Online payment could not be started");
+          return reply({ error: r.status === 401
+            ? "Online payment is temporarily unavailable. Nothing was charged and your items are back in your basket. Please choose Cash on Delivery or try again later."
+            : "Online payment could not be started. Nothing was charged and your items are back in your basket. Please try again.", restored: true }, 502);
         }
         const { data: att, error: attErr } = await db.rpc("attach_razorpay_order", {
           p_user_id: user.id, p_order_id: order.id, p_razorpay_order_id: r.data.id, p_amount_paise: order.total_paise,
@@ -131,6 +148,24 @@ Deno.serve(async (req) => {
         rzpOrder = (att as { razorpay_order_id: string }).razorpay_order_id;
       }
       return reply({ success: true, key_id: keyId, razorpay_order_id: rzpOrder, amount: order.total_paise, currency: "INR", order_number: order.order_number });
+    }
+
+    if (body.action === "abandon") {
+      const order = await ownOrder(body.order_id);
+      if (!order) return reply({ error: "Order not found." }, 404);
+      if (order.payment_method !== "razorpay") return reply({ error: "This order is Cash on Delivery." }, 409);
+      if (order.payment_status === "paid") return reply({ success: true, paid: true });
+      if (order.status !== "pending" || !["pending", "failed"].includes(order.payment_status)) return reply({ success: true, cancelled: false });
+      const pay = await paymentRow(order.id);
+      if (pay?.provider_order_id) {
+        const s = await syncFromRazorpay(pay.provider_order_id, "reconcile");
+        if (!s.synced) return reply({ error: "Could not confirm the payment status with Razorpay. Your order will update automatically." }, 502);
+        if (s.paid) return reply({ success: true, paid: true });
+        const { data: fresh } = await db.from("orders").select("payment_status").eq("id", order.id).maybeSingle();
+        if (fresh?.payment_status === "authorized") return reply({ success: true, cancelled: false, authorized: true });
+      }
+      await releaseUnpaid(order.id, "Online payment not completed");
+      return reply({ success: true, cancelled: true });
     }
 
     if (body.action === "verify") {
