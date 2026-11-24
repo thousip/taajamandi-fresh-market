@@ -225,7 +225,7 @@ function fixtures() {
 const OUT_OF_STOCK = new Set([V.b1k, V.c500]);
 
 function makeFake({ session = null, roles = [], db = fixtures() } = {}) {
-  const fake = { db, log: [], invokes: [], admin: roles.includes("admin"), seq: 1000, listeners: [], passwordUpdates: [], resetRequests: [], updateUserError: null };
+  const fake = { db, log: [], invokes: [], admin: roles.includes("admin"), seq: 1000, listeners: [], passwordUpdates: [], resetRequests: [], updateUserError: null, otpRequests: [], otpVerifies: [], passwordLogins: [], otpError: null, verifyError: null };
   fake.emit = (event) => Promise.all(fake.listeners.map((cb) => cb(event, session)));
   fake.setSession = (s) => { session = s; };
   // Cross-tab delivery: each tab hears the event after the previous tab finished handling it (storage-event delay).
@@ -426,6 +426,19 @@ function makeFake({ session = null, roles = [], db = fixtures() } = {}) {
       async updateUser(attrs) {
         fake.passwordUpdates.push(attrs);
         return fake.updateUserError ? { data: null, error: { message: fake.updateUserError } } : { data: { user: session?.user }, error: null };
+      },
+      // Phone OTP: Supabase Auth generates/verifies the code; the fake only records what the page sends.
+      async signInWithOtp(args) {
+        fake.otpRequests.push(args);
+        return fake.otpError ? { data: null, error: { message: fake.otpError } } : { data: {}, error: null };
+      },
+      async verifyOtp(args) {
+        fake.otpVerifies.push(args);
+        return fake.verifyError ? { data: null, error: { message: fake.verifyError } } : { data: { session: { user: { id: "phone-user" } } }, error: null };
+      },
+      async signInWithPassword(args) {
+        fake.passwordLogins.push(args);
+        return { data: { session: { user: { id: "email-user" } } }, error: null };
       },
       async resetPasswordForEmail(email, opts) {
         fake.resetRequests.push({ email, opts });
@@ -1702,6 +1715,74 @@ test("expired reset link explains what to do and does not open the form", async 
   assert.match(env.alerts.at(-1), /invalid or has expired/);
   assert.equal($("newPassword"), null);
   assert.equal(w.location.hash, "");
+});
+
+// ---------------- Phone OTP login (Supabase Auth; SMS delivered by the send-sms-otp hook) ----------------
+const plain = (v) => JSON.parse(JSON.stringify(v));
+test("phone OTP sign-in: asks Supabase for an OTP without creating a new account, then verifies with type sms", async () => {
+  const { w, fake } = await boot();
+  w.openAuth();
+  w.setAuthMethod("phone");
+  w.document.getElementById("authPhone").value = "98765 43210";
+  await w.submitAuth();
+  assert.deepEqual(plain(fake.otpRequests), [{ phone: "+919876543210", options: { shouldCreateUser: false } }]);
+  assert.match(w.document.getElementById("authMsg").textContent, /OTP sent/);
+  w.document.getElementById("authOtp").value = "123456";
+  await w.submitAuth();
+  assert.deepEqual(plain(fake.otpVerifies), [{ phone: "+919876543210", token: "123456", type: "sms" }]);
+  assert.equal(w.document.getElementById("authOverlay").classList.contains("open"), false);
+});
+
+test("phone OTP: invalid number, short code and a wrong code are refused; nothing else is sent", async () => {
+  const { w, fake } = await boot();
+  w.openAuth();
+  w.setAuthMethod("phone");
+  w.document.getElementById("authPhone").value = "12345";
+  await w.submitAuth();
+  assert.equal(fake.otpRequests.length, 0);
+  assert.match(w.document.getElementById("authMsg").textContent, /valid 10-digit/);
+  w.document.getElementById("authPhone").value = "9876543210";
+  await w.submitAuth();
+  w.document.getElementById("authOtp").value = "12";
+  await w.submitAuth();
+  assert.equal(fake.otpVerifies.length, 0);
+  fake.verifyError = "Token has expired or is invalid";
+  w.document.getElementById("authOtp").value = "654321";
+  await w.submitAuth();
+  assert.match(w.document.getElementById("authMsg").textContent, /expired or is invalid/);
+  assert.ok(w.document.getElementById("authOverlay").classList.contains("open"));
+});
+
+test("phone OTP sign-in for a number with no account explains it instead of creating one", async () => {
+  const { w, fake } = await boot();
+  fake.otpError = "Signups not allowed for otp";
+  w.openAuth();
+  w.setAuthMethod("phone");
+  w.document.getElementById("authPhone").value = "9876543210";
+  await w.submitAuth();
+  assert.match(w.document.getElementById("authMsg").textContent, /No account uses this mobile number yet/);
+  assert.equal(w.document.getElementById("authOtp"), null, "no OTP box when nothing was sent");
+});
+
+test("phone OTP sign-up is explicit (Create account) and carries the name", async () => {
+  const { w, fake } = await boot();
+  w.openAuth();
+  w.setAuthMode("signup");
+  w.setAuthMethod("phone");
+  w.document.getElementById("authPhone").value = "+91 98765 43210";
+  w.document.getElementById("authName").value = "Test Customer";
+  await w.submitAuth();
+  assert.deepEqual(plain(fake.otpRequests), [{ phone: "+919876543210", options: { data: { full_name: "Test Customer" }, shouldCreateUser: true } }]);
+});
+
+test("email and password sign-in is unchanged by phone OTP", async () => {
+  const { w, fake } = await boot();
+  w.openAuth();
+  w.document.getElementById("authEmail").value = "Test@Example.test";
+  w.document.getElementById("authPassword").value = "secret-pass";
+  await w.submitAuth();
+  assert.deepEqual(plain(fake.passwordLogins), [{ email: "test@example.test", password: "secret-pass" }]);
+  assert.equal(fake.otpRequests.length, 0);
 });
 
 // ---------------- Page structure (public/js split) ----------------

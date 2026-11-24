@@ -38,3 +38,8 @@ verify_jwt = false
 # Launch build (21 Nov 2026): online payment for regular orders (signed-in users only).
 [functions.payment-ops]
 verify_jwt = true
+
+# Phone OTP delivery (24 Nov 2026): Supabase Auth "Send SMS" hook. Auth signs each call with Standard Webhooks,
+# not a user JWT; the function verifies it against SEND_SMS_HOOK_SECRET. Not deployed yet.
+[functions.send-sms-otp]
+verify_jwt = false
