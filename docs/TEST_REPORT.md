@@ -75,6 +75,13 @@ Every result below was run and read tonight. Mocked tests are labelled as mocked
 - Phone width (375 px): no horizontal scroll.
 - No console errors from the new code. One 404 for a static file was seen in the local static server and is not caused by this change.
 
+## Follow-up (28 Nov, after the release)
+- **Storefront: 112/112.** Two new tests:
+  - admin screens show the server's own refusal reason;
+  - an active rider assignment isn't overwritten, and moving it needs confirmation and a reason.
+- **QA:** `admin-ops` v29.
+- **Not tested:** the server-side reassign checks in `admin-ops` (a Deno function with no local test harness). They need a signed-in admin on QA.
+
 ## Not tested, and why
 - **Real SMS delivery:** forbidden tonight, and there are no provider credentials.
 - **Real payments:** forbidden. Failure paths are covered with mocks and fixtures.

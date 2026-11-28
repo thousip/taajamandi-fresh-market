@@ -52,7 +52,7 @@ This changes how the owner signs in, so it needs the owner's decision (see OWNER
 
 **M-3: no content security policy (verified on the preview).** Tonight's `vercel.json` adds `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options: DENY` and `Permissions-Policy` (geolocation only for this site). A content security policy isn't added yet: the page loads scripts from esm.sh, jsDelivr and Razorpay, and fonts from Google, and a wrong policy would break checkout. Recommendation: start with `Content-Security-Policy-Report-Only` on a preview, then enforce.
 
-**M-4: single-order assignment replaces an active one (verified in `admin-ops`).** `assign_delivery` upserts on `order_id`. The new batch path (`admin_assign_delivery_batch`) refuses orders that are already assigned. Recommendation: route single assignment through the same function.
+**M-4: single-order assignment replaces an active one (verified in `admin-ops`).** `assign_delivery` upserts on `order_id`. The new batch path (`admin_assign_delivery_batch`) refuses orders that are already assigned. **Fixed later on 28 Nov (QA `admin-ops` v29; not yet in production):** an active assignment is no longer overwritten. Moving it to another rider needs an explicit confirmation and a reason, and is audited as `delivery_reassigned`. An order already picked up can't be moved.
 
 **L-1: `zod` 4.6.7 has a high-severity memory-exhaustion advisory.** It's used by the React app in `src/`, which is not served to customers. The fix is a major upgrade; review it separately.
 

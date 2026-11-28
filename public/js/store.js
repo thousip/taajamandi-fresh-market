@@ -136,6 +136,9 @@ function cardBadges(p){
  return out.length?`<div class="card-badges">${out.join('')}</div>`:'';
 }
 function trimQty(n){return String(Math.round((Number(n)||0)*1000)/1000);}
+// Edge Function call for admin/staff screens: on a refusal (HTTP 4xx/5xx) supabase-js returns no data, so the server's
+// own reason (e.g. "Only pending orders can be confirmed") is read from the response body instead of a generic message.
+async function invokeOps(fn,body){const r=await supabase.functions.invoke(fn,{body});if(r.error&&r.error.context&&typeof r.error.context.json==='function'){try{const d=await r.error.context.json();return {data:d,error:r.error};}catch(e){}}return r;}
 async function getCartId(){
  if(!session?.user)return null;
  let {data,error}=await supabase.from('carts').select('id').eq('user_id',session.user.id).maybeSingle();

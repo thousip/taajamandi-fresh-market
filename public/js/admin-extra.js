@@ -183,7 +183,7 @@ async function receivePurchaseOrder(id) {
     if (q > 0) lines.push({ item_id: it.id, quantity: q });
   }
   if (!lines.length) { notify('Nothing to receive.'); return; }
-  const { data, error: recErr } = await supabase.functions.invoke('admin-ops', { body: { action: 'receive_purchase_order', purchase_order_id: id, lines } });
+  const { data, error: recErr } = await invokeOps('admin-ops', { action: 'receive_purchase_order', purchase_order_id: id, lines });
   if (recErr || !data?.success) { notify(data?.error || recErr?.message || 'Could not receive goods.'); return; }
   notify(data.result.status === 'received' ? 'All goods received; stock updated.' : 'Partial delivery recorded; stock updated.');
   await loadAdminTab('suppliers');
@@ -474,7 +474,7 @@ async function adminDispatch() {
   const [{ data: staff }, { data: packed }, { data: active }, wl] = await Promise.all([
     supabase.from('delivery_staff').select('id,user_id,display_name,is_active,is_available').eq('is_active', true).order('display_name'),
     supabase.from('orders').select('id,order_number,delivery_date,delivery_type,total_paise,delivery_address_snapshot').eq('status', 'packed').order('delivery_date').limit(200),
-    supabase.from('delivery_assignments').select('order_id,status,delivery_staff_id').in('status', ['assigned', 'accepted', 'picked_up']),
+    supabase.from('delivery_assignments').select('order_id,status,delivery_staff_id,orders(order_number)').in('status', ['assigned', 'accepted', 'picked_up']),
     supabase.rpc('admin_rider_workload'),
   ]);
   if (wl.error && /admin_rider_workload/.test(wl.error.message || '')) { $('adminBody').innerHTML = `<h2>Rider batches</h2>${controlsMissing()}`; return; }
@@ -491,7 +491,7 @@ ${free.map(o => `<label class="cart-line"><input type="checkbox" ${dispatchSelec
 <div class="admin-form"><div class="form-field"><label for="dispatchRider">Rider</label><select id="dispatchRider"><option value="">Choose rider</option>${(staff || []).map(s => `<option value="${esc(s.id)}">${esc(s.display_name)}</option>`).join('')}</select></div></div>
 <div class="admin-actions"><button class="primary-btn" onclick="assignBatch(false)">Assign selected to rider (<span id="dispatchCount">${dispatchSelected.size}</span>)</button>${mine ? '<button class="small-btn" onclick="assignBatch(true)">Add selected to my self-pickup</button>' : ''}</div>
 ${mine ? '' : '<p class="inline-note">Self-pickup needs your account to have a delivery profile (invite yourself as delivery staff in the Delivery tab).</p>'}</div>
-${mine ? `<div class="admin-card"><h3>My self-pickup run (${myRun.length})</h3>${myRun.map(a => { const o = (packed || []).find(x => x.id === a.order_id); return `<div class="cart-line"><div class="info"><div class="n">${esc(o?.order_number || a.order_id)}</div><div class="p">${esc(a.status.replace('_', ' '))}</div></div></div>`; }).join('') || '<div class="empty">Nothing in your run.</div>'}<p class="inline-note">Complete each order one by one from <button class="small-btn" onclick="openDeliveries()">My deliveries</button> (pick up, then delivered).</p></div>` : ''}`;
+${mine ? `<div class="admin-card"><h3>My self-pickup run (${myRun.length})</h3>${myRun.map(a => { const num = a.orders?.order_number || (packed || []).find(x => x.id === a.order_id)?.order_number; return `<div class="cart-line"><div class="info"><div class="n">${esc(num || a.order_id)}</div><div class="p">${esc(a.status.replace('_', ' '))}</div></div></div>`; }).join('') || '<div class="empty">Nothing in your run.</div>'}<p class="inline-note">Complete each order one by one from <button class="small-btn" onclick="openDeliveries()">My deliveries</button> (pick up, then delivered).</p></div>` : ''}`;
 }
 function toggleDispatch(id, on) { if (on) dispatchSelected.add(id); else dispatchSelected.delete(id); const c = $('dispatchCount'); if (c) c.textContent = dispatchSelected.size; }
 async function assignBatch(self) {
@@ -501,7 +501,7 @@ async function assignBatch(self) {
   if (self) { const { data } = await supabase.from('delivery_staff').select('id').eq('user_id', session?.user?.id).maybeSingle(); staffId = data?.id; }
   if (!staffId) { notify('Choose a rider.'); return; }
   if (!confirm(self ? `Add ${ids.length} orders to your self-pickup run?` : `Assign ${ids.length} orders to this rider?`)) return;
-  const { data, error } = await supabase.functions.invoke('admin-ops', { body: { action: 'assign_delivery_batch', delivery_staff_id: staffId, order_ids: ids, self_pickup: self } });
+  const { data, error } = await invokeOps('admin-ops', { action: 'assign_delivery_batch', delivery_staff_id: staffId, order_ids: ids, self_pickup: self });
   if (error || !data?.success) { notify(data?.error || error?.message || 'The orders could not be assigned.'); return; }
   dispatchSelected = new Set();
   notify(`${data.result.assigned} orders assigned.`);

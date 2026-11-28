@@ -53,9 +53,20 @@ Deno.serve(async(req:Request)=>{
    const {data:order,error:orderError}=await admin.from("orders").select("id,status").eq("id",body.order_id).maybeSingle();
    if(orderError||!order)return reply({error:"Order not found"},404);
    if(["delivered","cancelled","refunded"].includes(order.status))return reply({error:"Closed orders cannot be assigned"},409);
+   // 28 Nov 2026: an active assignment is never replaced silently. Moving it to another rider needs reassign:true and a
+   // reason (audited as delivery_reassigned); an order already picked up stays with its rider.
+   const {data:current}=await admin.from("delivery_assignments").select("delivery_staff_id,status").eq("order_id",body.order_id).maybeSingle();
+   const reason=typeof body.reason==="string"?body.reason.trim().slice(0,500):"";
+   if(current&&["assigned","accepted","picked_up"].includes(current.status)){
+    if(current.delivery_staff_id===body.delivery_staff_id)return reply({success:true,unchanged:true});
+    if(current.status==="picked_up")return reply({error:"This order is already out with a rider and cannot be reassigned"},409);
+    if(body.reassign!==true)return reply({error:"This order is already assigned to another rider",already_assigned:true},409);
+    if(reason.length<3)return reply({error:"Give a reason for reassigning this order"},400);
+   }
    const {data,error}=await admin.from("delivery_assignments").upsert({order_id:body.order_id,delivery_staff_id:body.delivery_staff_id,assigned_by:user.id,status:"assigned",assigned_at:new Date().toISOString(),accepted_at:null,picked_up_at:null,delivered_at:null,delivery_note:null},{onConflict:"order_id"}).select().single();
    if(error)throw error;
-   await admin.from("audit_logs").insert({actor_id:user.id,action:"delivery_assigned",entity_type:"order",entity_id:body.order_id,metadata:{delivery_staff_id:body.delivery_staff_id}});
+   const moved=!!(current&&["assigned","accepted"].includes(current.status));
+   await admin.from("audit_logs").insert({actor_id:user.id,action:moved?"delivery_reassigned":"delivery_assigned",entity_type:"order",entity_id:body.order_id,metadata:moved?{delivery_staff_id:body.delivery_staff_id,from_staff_id:current.delivery_staff_id,from_status:current.status,reason}:{delivery_staff_id:body.delivery_staff_id}});
    return reply({success:true,assignment:data});
   }
   if(body.action==="assign_delivery_batch"){

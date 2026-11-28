@@ -2203,3 +2203,38 @@ test("admin Stock & delivery tab: switches render; an environment without the da
   await old.w.loadAdminTab("controls");
   await until(() => old.$("adminBody").textContent.includes("20261128100000"));
 });
+
+// ---------------- 28 Nov (later): admin sees the server's own refusal reason; reassigning a rider is explicit ----------
+const httpRefusal = (body) => ({ data: null, error: { message: "Edge Function returned a non-2xx status code", context: { json: async () => body } } });
+function assignForm(w) {
+  for (const [id, value] of [["assignOrder", uid(950)], ["assignStaff", uid(951)]]) {
+    const el = w.document.createElement("input"); el.id = id; el.value = value; w.document.body.appendChild(el);
+  }
+}
+test("admin calls show the server's refusal reason, not a generic HTTP message", async () => {
+  const { w, fake } = await boot({ session: { user: { id: USER } }, roles: ["admin"] });
+  fake.adminOps = () => httpRefusal({ error: "Only pending orders can be confirmed" });
+  const r = await w.invokeOps("admin-ops", { action: "order_status" });
+  assert.equal(r.data.error, "Only pending orders can be confirmed");
+});
+
+test("assign delivery: an active assignment is not overwritten; moving it asks for confirmation and a reason", async () => {
+  const { w, env, fake } = await boot({ session: { user: { id: USER } }, roles: ["admin"] });
+  assignForm(w);
+  const calls = [];
+  fake.adminOps = (body) => { calls.push(body); return body.reassign ? { data: { success: true }, error: null } : httpRefusal({ error: "This order is already assigned to another rider", already_assigned: true }); };
+  let asked = 0; w.confirm = () => { asked++; return false; };
+  await w.assignDelivery();
+  assert.equal(asked, 1);
+  assert.equal(calls.length, 1, "cancelled: nothing moved");
+  w.confirm = () => true;
+  env.promptQueue = ["x"];
+  await w.assignDelivery();
+  assert.ok(env.alerts.some((a) => /Give a reason/.test(a)));
+  assert.equal(calls.filter((c) => c.reassign).length, 0, "no reason, no move");
+  env.promptQueue = ["Rider unreachable"];
+  await w.assignDelivery();
+  const moved = calls.find((c) => c.reassign);
+  assert.deepEqual([moved.reassign, moved.reason], [true, "Rider unreachable"]);
+  assert.ok(env.alerts.some((a) => /Delivery assigned/.test(a)));
+});
