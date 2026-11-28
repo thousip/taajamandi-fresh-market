@@ -51,10 +51,10 @@ The website is safe to deploy **before** the migration: it reads the new data on
 - **Bargain:** the global switch is ON (as today).
 - **Free item offers:** add dates if wanted; COD stays off unless ticked.
 
-## 5. Staff website (`taajamandi.vercel.app`)
-The staff apps live at `/staff.html` in the **same** Vercel project as the customer site, and `taajamandi.vercel.app` is that project's own domain. A second Vercel project from the same repo would build the same files. To make it a real separation:
-- its build must serve only the staff page;
-- its environment variables must point at production;
-- `taajamandi.vercel.app` can't move to it, because Vercel names that domain after the existing project. The staff site would get a new name, such as `taajamandi-staff.vercel.app`, or a subdomain like `staff.tajjamandi.in`.
-
-That is a domain and naming decision for the owner, so the project was **not created** tonight (see OWNER_ACTIONS_REQUIRED). Nothing about the current staff page changed.
+## 5. Staff website — taajamandi-staff.vercel.app (created 28 Nov 2026, owner decision)
+- **Vercel project:** `taajamandi-staff` (`prj_10uajS7WuzYF8tUdNsaG5IFlpp9n`). It's linked to the same GitHub repo and builds `main`, like the customer project.
+- **Build variables:** production uses the production database with its publishable key; previews and development use QA. Only the two public variables are set; no database or service keys.
+- **Staff only on this address:** `vercel.json` sends every path on `taajamandi-staff.vercel.app` to `/staff.html`, so the customer storefront doesn't open there.
+- **Production host list:** `scripts/write-env-config.mjs` lists the staff address in `PRODUCTION_HOSTS`, which allows the production build to run on it.
+- **Unchanged:** `tajjamandi.in/staff.html` and `taajamandi.vercel.app/staff.html` keep working. Nothing moved.
+- **Owner action:** add `https://taajamandi-staff.vercel.app/staff.html` to Supabase → Auth → URL Configuration → Redirect URLs (production), so staff password-reset emails work from the new address.

@@ -1,13 +1,13 @@
 # Owner actions required — 28 Nov 2026
 
-## Approvals (nothing below has been done)
-1. **Production release** of `overnight/2026-11-28-platform` (DEPLOYMENT_GUIDE §2): the migration, then `admin-ops`, then merging into `main`.
-2. **Owner tier and MFA** (SECURITY_AUDIT H-1). Decide:
+## Approvals
+1. **Production release:** done on 28 Nov (docs/release-2026-11-28-production.md). The admin fixes followed the same day (main `9d8c04c`, admin-ops v12), then the staff site (main `05ca593`).
+2. **Owner tier and MFA** (SECURITY_AUDIT H-1). *28 Nov: owner chose "Not now".* Decide:
    - whether to add an `owner` role above `admin` (only the owner can add or remove admins and change payment settings);
    - whether to require two-step sign-in (an authenticator app) for owner and admin accounts.
 
    This changes how you sign in, so it needs your yes.
-3. **Staff website:** choose the new name (for example `staff.tajjamandi.in` or `taajamandi-staff.vercel.app`) before a separate Vercel project is created (DEPLOYMENT_GUIDE §5).
+3. **Staff website:** done 28 Nov at `taajamandi-staff.vercel.app` (DEPLOYMENT_GUIDE §5). Remaining: add `https://taajamandi-staff.vercel.app/staff.html` to Supabase Auth redirect URLs (production).
 4. **Load testing above 500 users:** approve a distributed tool (k6 Cloud or Grafana Cloud k6; there's a free tier, paid beyond it) and a QA test window.
 5. **Phone OTP:** after DLT approval, follow SMS_OTP_SETUP ("How to add your SMS key later").
 
