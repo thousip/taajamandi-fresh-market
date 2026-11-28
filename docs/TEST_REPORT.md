@@ -63,6 +63,11 @@ Every result below was run and read tonight. Mocked tests are labelled as mocked
 - **`admin-ops`:** version 28 deployed to QA.
 - **Preview:** `taajamandi-p1eg0uzq0-toxic-6dab.vercel.app` (commit `5afae44`) built READY, uses QA (`env-config.js`: environment `qa`), and `/vegetables` serves the storefront.
 
+- **Final preview:** `taajamandi-cjzawi1ro-toxic-6dab.vercel.app` (commit `3c86b4f`, QA).
+  - `/fruits` and `/staff.html` serve correctly with the new `vercel.json`.
+  - The responses carry `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options` and `Permissions-Policy`.
+  - The site has no camera or microphone use, so `camera=()` is safe.
+
 ## Browser checks (local QA preview)
 - Desktop: theme, 3D hero, 134 product cards with badges, Milk and Meat chips.
 - `/milk`: shows the coming-soon page with no products.
