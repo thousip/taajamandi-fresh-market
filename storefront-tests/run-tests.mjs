@@ -339,6 +339,8 @@ function makeFake({ session = null, roles = [], db = fixtures() } = {}) {
     async rpc(fn, args) {
       // my_membership is a background read-only summary (overnight build); tests assert on write RPCs only.
       if (fn === "my_membership") return { data: fake.membership || { status: "none" }, error: null };
+      // catalogue_stock (28 Nov): read-only stock summary for tracked sizes; fixtures default to nothing tracked.
+      if (fn === "catalogue_stock") return fake.stockError ? { data: null, error: { message: fake.stockError } } : { data: fake.stock || [], error: null };
       if (fn === "check_coupon") {
         fake.couponChecks = (fake.couponChecks || []).concat(args.p_code);
         return { data: (fake.coupons || {})[args.p_code] || { valid: false, message: "This coupon code is not valid." }, error: null };
@@ -2106,4 +2108,93 @@ test("admin: new offers are saved disabled; enabling asks for confirmation", asy
   await w.saveDeal({ preventDefault() {} });
   const d = fake.db.promo_deals.at(-1);
   assert.deepEqual([d.variant_id, d.deal_price_paise, d.is_enabled, d.max_units_per_order, d.max_orders_per_customer], [V.t1k, 100, false, 1, 1]);
+});
+
+// ---------------- 28 Nov 2026 redesign: badges, coming-soon categories, category pages, delivery-mode checkout guard ----
+const cardOf = ($, name) => [...$("productGrid").querySelectorAll(".card")].find((c) => c.querySelector(".name")?.textContent === name);
+test("cards: 3D stage, delivery badges, low-stock count and bargain badge come from server data", async () => {
+  const db = fixtures();
+  db.products.find((p) => p.id === TOMATO).instant_delivery_enabled = false;
+  db.products.find((p) => p.id === CAPSICUM).bargain_enabled = false;
+  const fake = makeFake({ db });
+  fake.stock = [{ variant_id: V.t1k, track_stock: true, available: 3, low_stock: true }];
+  const { $ } = await boot({ shared: fake });
+  await until(() => cardOf($, "Tomato"));
+  const tom = cardOf($, "Tomato");
+  assert.ok(tom.querySelector(".product-stage img, .product-stage .icon"), "photo sits on the 3D stage");
+  assert.equal(tom.querySelector(".badge-instant"), null, "instant switched off for tomato");
+  assert.ok(tom.querySelector(".badge-nextday"), "next day still shown");
+  assert.match(tom.querySelector(".badge-low").textContent, /Only 3 kg left|Only 3 left/);
+  assert.ok(tom.querySelector(".badge-bargain"), "tomato is sold by weight and bargain is on");
+  assert.equal(cardOf($, "Capsicum").querySelector(".badge-bargain"), null, "bargain off for capsicum");
+  assert.ok(cardOf($, "Brinjal").querySelector(".badge-instant"));
+});
+
+test("cards: a tracked size with nothing left is out of stock; an older database without stock data changes nothing", async () => {
+  const fake = makeFake();
+  fake.stock = [{ variant_id: V.t250, track_stock: true, available: 0, low_stock: false }, { variant_id: V.t500, track_stock: true, available: 0, low_stock: false }, { variant_id: V.t1k, track_stock: true, available: 0, low_stock: false }];
+  const { $ } = await boot({ shared: fake });
+  await until(() => cardOf($, "Tomato"));
+  assert.equal(cardOf($, "Tomato").querySelector(".add-btn").textContent, "Out of stock");
+  const old = makeFake();
+  old.stockError = "function public.catalogue_stock() does not exist";
+  const b = await boot({ shared: old });
+  await until(() => cardOf(b.$, "Tomato"));
+  assert.equal(cardOf(b.$, "Tomato").querySelector(".add-btn").textContent, "View product");
+  assert.ok(cardOf(b.$, "Tomato").querySelector(".badge-instant"), "defaults: both delivery modes");
+});
+
+test("bargain: global switch off hides the bargain option everywhere", async () => {
+  const db = fixtures();
+  db.store_settings.push({ key: "bargain_enabled", value: { value: false }, is_public: true });
+  const { w, $ } = await boot({ db });
+  await until(() => cardOf($, "Tomato"));
+  assert.equal($("productGrid").querySelector(".badge-bargain"), null);
+  w.openProductDetails(TOMATO);
+  assert.equal($("openBargainBtn"), null);
+});
+
+test("Milk and Meat are 'Coming soon' only: own page, no products, nothing to order", async () => {
+  const { w, $ } = await boot();
+  await until(() => cardOf($, "Tomato"));
+  const chips = [...$("categories").querySelectorAll(".chip")].map((c) => c.textContent);
+  assert.ok(chips.some((t) => /Milk.*Coming soon/.test(t)) && chips.some((t) => /Meat.*Coming soon/.test(t)));
+  w.setCategory("milk");
+  assert.equal(w.location.pathname, "/milk");
+  assert.match(w.document.title, /Milk — coming soon/);
+  assert.equal($("productGrid").querySelectorAll(".card").length, 0);
+  assert.match($("productGrid").textContent, /cannot be ordered yet/);
+  w.setCategory("all");
+  assert.equal(w.location.pathname, "/");
+});
+
+test("category pages: /vegetables opens the vegetables category", async () => {
+  const { $, w } = await boot({ url: "http://localhost/vegetables" });
+  await until(() => cardOf($, "Tomato"));
+  assert.equal($("categories").querySelector(".chip.active")?.dataset.cat, "veg");
+  assert.match(w.document.title, /Fresh vegetables/);
+});
+
+test("checkout: a basket item without instant delivery blocks only the instant option, with the reason", async () => {
+  const db = fixtures();
+  db.products.find((p) => p.id === TOMATO).instant_delivery_enabled = false;
+  const { w, $ } = await boot({ db });
+  await until(() => cardOf($, "Tomato"));
+  w.eval(`cart[${JSON.stringify(V.t1k)}]={variant:currentVariant(${JSON.stringify(V.t1k)}),qty:1}`);
+  const block = w.basketModeBlock();
+  assert.match(block.same_day, /not available for Tomato/);
+  assert.equal(block.advance, "");
+});
+
+test("admin Stock & delivery tab: switches render; an environment without the database update says so", async () => {
+  const db = fixtures();
+  for (const p of db.products) Object.assign(p, { instant_delivery_enabled: true, next_day_delivery_enabled: true, bargain_enabled: true });
+  const { w, $ } = await boot({ db, session: { user: { id: USER } }, roles: ["admin"] });
+  await w.loadAdminTab("controls");
+  await until(() => $("adminBody").textContent.includes("Bargaining"));
+  assert.match($("adminBody").textContent, /Instant.*Next day.*Bargain/s);
+  assert.ok($("ctlBargainGlobal").checked);
+  const old = await boot({ session: { user: { id: USER } }, roles: ["admin"] });
+  await old.w.loadAdminTab("controls");
+  await until(() => old.$("adminBody").textContent.includes("20261128100000"));
 });

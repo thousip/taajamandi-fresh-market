@@ -67,21 +67,25 @@ function restoreGuestCart(){const g=readGuestCart();cart={};for(const it of g.it
 async function loadCatalogue(){
  const [cRes,pRes]=await Promise.all([
   supabase.from('categories').select('id,name,slug,description,image_url,sort_order').eq('is_active',true).order('sort_order'),
-  supabase.from('products').select('id,category_id,name,slug,description,telugu_name,unit_type,is_featured,sort_order').eq('is_active',true).order('sort_order')
+  supabase.from('products').select('*').eq('is_active',true).order('sort_order')
  ]);
  if(cRes.error)console.warn('Categories:',cRes.error.message); if(pRes.error)console.warn('Products:',pRes.error.message);
  categories=cRes.data||[]; const base=pRes.data||[]; const ids=base.map(p=>p.id);
  let variants=[],images=[];
  if(ids.length){
-  const [vRes,iRes,aRes]=await Promise.all([
+  const [vRes,iRes,aRes,sRes,bRes]=await Promise.all([
    supabase.from('product_variants').select('id,product_id,name,sku,quantity,unit,price_paise,compare_at_price_paise,is_default,is_active,sort_order').in('product_id',ids).eq('is_active',true).order('sort_order'),
    supabase.from('product_images').select('id,product_id,storage_path,alt_text,is_primary,sort_order').in('product_id',ids).order('sort_order'),
-   supabase.functions.invoke('catalogue-availability')
+   supabase.functions.invoke('catalogue-availability'),
+   supabase.rpc('catalogue_stock').then(r=>r,()=>({data:null})),
+   supabase.from('store_settings').select('key,value').eq('key','bargain_enabled').then(r=>r,()=>({data:null}))
   ]);
   const availability=new Map((aRes.data?.availability||[]).map(x=>[x.variant_id,!!x.in_stock]));
-  if(!vRes.error)variants=(vRes.data||[]).map(v=>({...v,in_stock:availability.get(v.id)===true})); if(!iRes.error)images=iRes.data||[];
+  const stock=new Map((Array.isArray(sRes?.data)?sRes.data:[]).map(x=>[x.variant_id,x]));
+  const bRow=(Array.isArray(bRes?.data)?bRes.data:[]).find(r=>r.key==='bargain_enabled');bargainGlobalOn=bRow?bRow.value?.value!==false:true;
+  if(!vRes.error)variants=(vRes.data||[]).map(v=>{const st=stock.get(v.id),tracked=st?.track_stock===true,left=tracked?Number(st.available)||0:null;return {...v,in_stock:availability.get(v.id)===true&&!(tracked&&left<=0),track_stock:tracked,stock_left:left,low_stock:tracked&&st.low_stock===true};}); if(!iRes.error)images=iRes.data||[];
  }
- products=base.map(p=>{
+ products=base.filter(p=>!COMING_SOON.some(c=>c.slug===(categories.find(x=>x.id===p.category_id)?.slug))).map(p=>{
   const cat=categories.find(c=>c.id===p.category_id);
   const vs=variants.filter(v=>v.product_id===p.id).sort((a,b)=>(b.is_default?1:0)-(a.is_default?1:0));
   const im=images.filter(i=>i.product_id===p.id).sort((a,b)=>(b.is_primary?1:0)-(a.is_primary?1:0))[0];
@@ -90,23 +94,48 @@ async function loadCatalogue(){
  });
  renderCategories();renderGrid();
 }
+// 28 Nov redesign: shareable category pages (/vegetables …), and Milk / Meat shown as "Coming soon" only.
+const COMING_SOON=[{slug:'milk',name:'Milk',icon:'🥛'},{slug:'meat',name:'Meat',icon:'🍗'}];
+const CATEGORY_PAGES={'/vegetables':{slug:'veg',title:'Fresh vegetables'},'/fruits':{slug:'fruit',title:'Fresh fruits'},'/leafy-greens':{slug:'leafy',title:'Leafy greens'},'/herbs':{slug:'herb',title:'Herbs'},'/milk':{slug:'milk',title:'Milk — coming soon'},'/meat':{slug:'meat',title:'Meat — coming soon'}};
+let bargainGlobalOn=true;
+function categoryPath(slug){return Object.keys(CATEGORY_PAGES).find(k=>CATEGORY_PAGES[k].slug===slug)||'/';}
+function applyCategoryMeta(){const page=CATEGORY_PAGES[categoryPath(activeCat)],t=page?page.title+' · TaajaMandi':'TaajaMandi — Fresh vegetables & fruits, Hyderabad';document.title=t;const d=document.querySelector('meta[name="description"]');if(d&&page)d.setAttribute('content',page.title+' from TaajaMandi, delivered fresh in Hyderabad.');}
+function categoryFromPath(path){return CATEGORY_PAGES[String(path||'').replace(/\/+$/,'')||'/']?.slug||null;}
+function setCategory(slug,{push=true}={}){activeCat=slug||'all';if(push&&typeof history!=='undefined'&&history.pushState){const path=categoryPath(activeCat);if(location.pathname!==path)history.pushState({cat:activeCat},'',path+location.search);}applyCategoryMeta();renderCategories();renderGrid();}
+function bargainOffered(p){return bargainGlobalOn&&p?.bargain_enabled!==false&&!!bargainRateVariant(p);}
+function deliveryModes(p){return {instant:p?.instant_delivery_enabled!==false,nextDay:p?.next_day_delivery_enabled!==false};}
 function renderCategories(){
- const el=$('categories'); const chips=[{slug:'all',name:'All'},...categories.map(c=>({slug:c.slug,name:c.name}))];
- el.innerHTML=chips.map(c=>`<button class="chip ${activeCat===c.slug?'active':''}" data-cat="${esc(c.slug)}">${esc(c.name)}</button>`).join('');
+ const el=$('categories'); const chips=[{slug:'all',name:'All'},...categories.filter(c=>!COMING_SOON.some(s=>s.slug===c.slug)).map(c=>({slug:c.slug,name:c.name}))];
+ el.innerHTML=chips.map(c=>`<button class="chip ${activeCat===c.slug?'active':''}" data-cat="${esc(c.slug)}" aria-pressed="${activeCat===c.slug}">${esc(c.name)}</button>`).join('')+COMING_SOON.map(c=>`<button class="chip chip-soon ${activeCat===c.slug?'active':''}" data-cat="${c.slug}" aria-pressed="${activeCat===c.slug}">${c.icon} ${c.name} <span class="soon-badge">Coming soon</span></button>`).join('');
 }
 function renderGrid(){
- const grid=$('productGrid');grid.removeAttribute('aria-busy'); const list=products.filter(p=>(activeCat==='all'||p.catSlug===activeCat||(activeCat==='fav'&&favourites.has(p.id)))&&(`${p.name} ${p.telugu_name||''}`).toLowerCase().includes(searchTerm.toLowerCase()));
+ const grid=$('productGrid');grid.removeAttribute('aria-busy');
+ const soon=COMING_SOON.find(c=>c.slug===activeCat);
+ if(soon){$('resultCount').textContent='Coming soon';grid.innerHTML=`<div class="empty coming-soon" style="grid-column:1/-1"><div class="soon-icon" aria-hidden="true">${soon.icon}</div><b>${soon.name} is coming soon</b><p class="muted">We are setting up fresh ${soon.name.toLowerCase()} supply and delivery. It cannot be ordered yet.</p><button class="small-btn" onclick="setCategory('all')">Browse vegetables and fruits</button></div>`;return;}
+ const list=products.filter(p=>(activeCat==='all'||p.catSlug===activeCat||(activeCat==='fav'&&favourites.has(p.id)))&&(`${p.name} ${p.telugu_name||''}`).toLowerCase().includes(searchTerm.toLowerCase()));
  $('resultCount').textContent=list.length+' item'+(list.length===1?'':'s');
  grid.innerHTML=list.map(p=>{
   const v=defaultVariant(p.variants),disc=v&&v.compare_at_price_paise>v.price_paise?Math.round((v.compare_at_price_paise-v.price_paise)/v.compare_at_price_paise*100):0;
-  const photo=p.imageUrl?`<img class="product-photo" src="${esc(p.imageUrl)}" alt="${esc(p.name)}" loading="lazy">`:`<div class="icon">${p.icon}</div>`;
+  const photo=`<div class="product-stage">${p.imageUrl?`<img class="product-photo" src="${esc(p.imageUrl)}" alt="${esc(p.name)}" loading="lazy" decoding="async" width="240" height="180">`:`<div class="icon" aria-hidden="true">${p.icon}</div>`}</div>`;
+  const badges=cardBadges(p);
   const count=p.variants.reduce((s,x)=>s+(cart[x.id]?.qty||0),0);
   const available=p.variants.filter(x=>x.in_stock);
   const add=available.length===0?`<button class="add-btn" disabled>Out of stock</button>`:`<button class="add-btn" onclick="openProductDetails('${p.id}')">View product</button>`;
-  return `<div class="card" onclick="openProductDetails('${p.id}')" style="cursor:pointer">${dealTag(p)||(disc?`<span class="tag">${disc}% off</span>`:'')}${photo}<div class="name">${esc(p.name)}</div>${p.telugu_name?`<div class="local">${esc(p.telugu_name)}</div>`:''}<div class="unit">${esc(v?.name||'Price not configured')}${p.variants.length>1?` · ${p.variants.length} sizes`:''}</div><div class="price-row"><span class="price">${v?fmt(rupees(v.price_paise)):'—'}</span>${v?.compare_at_price_paise?`<span class="mrp">${fmt(rupees(v.compare_at_price_paise))}</span>`:''}</div>${p.variants.length?add:'<div class="muted">Ask us for availability</div>'}${count?`<div class="muted">${count} in basket</div>`:''}</div>`;
+  return `<div class="card" onclick="openProductDetails('${p.id}')" style="cursor:pointer">${dealTag(p)||(disc?`<span class="tag">${disc}% off</span>`:'')}${photo}<div class="name">${esc(p.name)}</div>${p.telugu_name?`<div class="local">${esc(p.telugu_name)}</div>`:''}<div class="unit">${esc(v?.name||'Price not configured')}${p.variants.length>1?` · ${p.variants.length} sizes`:''}</div><div class="price-row"><span class="price">${v?fmt(rupees(v.price_paise)):'—'}</span>${v?.compare_at_price_paise?`<span class="mrp">${fmt(rupees(v.compare_at_price_paise))}</span>`:''}</div>${badges}${p.variants.length?add:'<div class="muted">Ask us for availability</div>'}${count?`<div class="muted">${count} in basket</div>`:''}</div>`;
  }).join('')||`<div class="empty" style="grid-column:1/-1">${products.length?'Nothing matches that search.':'No products have been added yet. Our store team is preparing the catalogue.'}</div>`;
 }
 
+// Card badges: delivery modes, stock (tracked sizes only) and bargain. Text only; the server decides at checkout.
+function cardBadges(p){
+ const m=deliveryModes(p),v=defaultVariant(p.variants),out=[];
+ const anyIn=p.variants.some(x=>x.in_stock);
+ if(anyIn){if(m.instant)out.push('<span class="badge badge-instant" title="Same-day delivery">⚡ Instant</span>');if(m.nextDay)out.push('<span class="badge badge-nextday" title="Scheduled next-day delivery">📅 Next day</span>');if(!m.instant&&!m.nextDay)out.push('<span class="badge badge-off">Delivery paused</span>');}
+ const tracked=p.variants.filter(x=>x.track_stock),low=tracked.find(x=>x.in_stock&&x.low_stock);
+ if(low){const unit=low.unit==='piece'?(low.stock_left===1?'piece':'pieces'):low.unit==='pack'?(low.stock_left===1?'pack':'packs'):'left';out.push(`<span class="badge badge-low">Only ${trimQty(low.stock_left)} ${unit==='left'?'left':unit+' left'}</span>`);}
+ if(bargainOffered(p))out.push('<span class="badge badge-bargain">🤝 Bargain</span>');
+ return out.length?`<div class="card-badges">${out.join('')}</div>`:'';
+}
+function trimQty(n){return String(Math.round((Number(n)||0)*1000)/1000);}
 async function getCartId(){
  if(!session?.user)return null;
  let {data,error}=await supabase.from('carts').select('id').eq('user_id',session.user.id).maybeSingle();
@@ -207,11 +236,11 @@ function openProductDetails(pid){const p=currentProduct(pid);if(!p)return;detail
 function renderProductDetails(){
  const p=currentProduct(detailState.pid);if(!p)return;
  const list=sortVariantsForDisplay(p.variants),sel=list.find(v=>v.id===detailState.variantId)||null,packs=detailState.packs,kg=sel?variantKg(sel):null,rate=sel?perKgPaise(sel):null;
- const photo=p.imageUrl?`<img class="product-detail-photo" src="${esc(p.imageUrl)}" alt="${esc(p.name)}">`:`<div class="icon" style="font-size:3rem;text-align:center;padding:1.5rem">${p.icon}</div>`;
+ const photo=p.imageUrl?`<div class="product-detail-stage"><img class="product-detail-photo" src="${esc(p.imageUrl)}" alt="${esc(p.name)}" decoding="async"></div>`:`<div class="icon" style="font-size:3rem;text-align:center;padding:1.5rem">${p.icon}</div>`;
  const options=list.map(v=>{const on=v.id===detailState.variantId;return `<button type="button" class="weight-opt ${on?'sel':''}" role="radio" aria-checked="${on}" data-variant-id="${esc(v.id)}" ${v.in_stock?`onclick="selectDetailVariant('${v.id}')"`:'disabled'}><span class="w">${esc(v.name)}${v.in_stock?'':' · Out of stock'}</span><span class="pr">${fmt(rupees(v.price_paise))}${v.compare_at_price_paise>v.price_paise?` <s class="mrp">${fmt(rupees(v.compare_at_price_paise))}</s>`:''}</span></button>`;}).join('');
  const inBasket=sel?cart[sel.id]?.qty||0:0;
  const buy=sel&&sel.in_stock?`<div class="qty-row"><span>Quantity</span><div class="stepper" style="width:124px"><button type="button" aria-label="Decrease quantity" onclick="changeDetailPacks(-1)" ${packs<=1?'disabled':''}>−</button><span id="detailPacks" aria-live="polite">${packs}</span><button type="button" aria-label="Increase quantity" onclick="changeDetailPacks(1)" ${packs>=MAX_PACKS?'disabled':''}>+</button></div></div><div class="sum-row total"><span>${packs} × ${esc(sel.name)}${kg&&packs>1?` = ${formatKg(kg*packs)}`:''}</span><b id="detailTotal">${fmt(rupees(sel.price_paise*packs))}</b></div>${inBasket?`<div class="muted">${inBasket} × ${esc(sel.name)} already in your basket</div>`:''}<button class="primary-btn" id="detailAddBtn" onclick="addDetailToBasket()">Add to basket · ${fmt(rupees(sel.price_paise*packs))}</button>`:'<div class="muted">This size is currently unavailable. Please check again later.</div>';
- const bargain=bargainRateVariant(p)?`<div class="detail-panel"><b>Buying ${BARGAIN_MIN_KG} kg or more?</b><p class="muted" style="margin:.3rem 0 0">Send us a bulk price offer on WhatsApp.</p><button class="bargain-btn" id="openBargainBtn" onclick="openBargain('${p.id}')">Bargain for a better price</button></div>`:'';
+ const bargain=bargainOffered(p)?`<div class="detail-panel"><b>Buying ${BARGAIN_MIN_KG} kg or more?</b><p class="muted" style="margin:.3rem 0 0">Send us a bulk price offer on WhatsApp.</p><button class="bargain-btn" id="openBargainBtn" onclick="openBargain('${p.id}')">Bargain for a better price</button></div>`:'';
  $('productDetailBody').innerHTML=`<div class="modal-head"><div class="ttl"><div class="n">${esc(p.name)}</div><div class="u">${esc(p.telugu_name||p.catName||'Fresh produce')}</div></div><button class="icon-btn" aria-label="Close" onclick="closeProductDetails()">✕</button></div>${photo}<div class="detail-price" id="detailPrice">${sel?`${fmt(rupees(sel.price_paise))} <span class="muted" style="font-weight:600">· ${esc(sel.name)}${rate&&kg!==1?` · ${fmt(rupees(rate))}/kg`:''}</span>`:'Price on request'}</div><p class="muted">${esc(p.description||'Fresh quality selected for your home.')}</p><div class="detail-panel"><b>Choose size</b><div class="weight-list" role="radiogroup" aria-label="Size" style="margin:.65rem 0">${options||'<div class="muted">No sizes are configured for this product.</div>'}</div>${buy}</div>${bargain}`;
 }
 function selectDetailVariant(id){const v=currentVariant(id);if(!v||v.product.id!==detailState.pid)return;if(!v.in_stock){notify('This size is out of stock.');return;}detailState.variantId=id;detailState.packs=1;renderProductDetails();}
@@ -221,7 +250,7 @@ function closeProductDetails(){$('productDetailOverlay').classList.remove('open'
 
 let bargainState={pid:null,kg:BARGAIN_MIN_KG,whatsapp:'',status:'idle',sent:null};
 async function loadWhatsAppNumber(){const {data,error}=await supabase.from('store_settings').select('key,value').in('key',['whatsapp_number','support_phone']);if(error)return {number:'',error};const get=k=>(data||[]).find(r=>r.key===k)?.value?.value||'';return {number:normalizeWhatsAppNumber(get('whatsapp_number'))||normalizeWhatsAppNumber(get('support_phone')),error:null};}
-async function openBargain(pid){const p=currentProduct(pid);if(!p||!bargainRateVariant(p))return;bargainState={pid,kg:BARGAIN_MIN_KG,whatsapp:'',status:session?.user?'ready':'signin',sent:null};renderBargain();$('bargainOverlay').classList.add('open');$('bargainOverlay').setAttribute('aria-hidden','false');const r=await loadWhatsAppNumber();if(bargainState.pid!==pid)return;bargainState.whatsapp=r.number;renderBargainStatus();}
+async function openBargain(pid){const p=currentProduct(pid);if(!p||!bargainOffered(p))return;bargainState={pid,kg:BARGAIN_MIN_KG,whatsapp:'',status:session?.user?'ready':'signin',sent:null};renderBargain();$('bargainOverlay').classList.add('open');$('bargainOverlay').setAttribute('aria-hidden','false');const r=await loadWhatsAppNumber();if(bargainState.pid!==pid)return;bargainState.whatsapp=r.number;renderBargainStatus();}
 function closeBargain(){$('bargainOverlay').classList.remove('open');$('bargainOverlay').setAttribute('aria-hidden','true');}
 function renderBargain(){
  const p=currentProduct(bargainState.pid),rv=bargainRateVariant(p);if(!p||!rv)return;const rate=perKgPaise(rv),kg=bargainState.kg;
@@ -286,6 +315,8 @@ async function loadZones(){const [z,s]=await Promise.all([supabase.from('deliver
 
 
 let checkoutState={zoneOk:false,gpsOk:false,placing:false};
+// Products whose instant (same_day) or next-day (advance) delivery is switched off block that option for the basket.
+function basketModeBlock(){const names={same_day:[],advance:[]};for(const [,x] of cartEntries()){const p=products.find(pp=>pp.variants.some(v=>v.id===x.variant?.id));if(!p)continue;const m=deliveryModes(p);if(!m.instant)names.same_day.push(p.name);if(!m.nextDay)names.advance.push(p.name);}const say=a=>a.length?'not available for '+[...new Set(a)].slice(0,3).join(', ')+(a.length>3?'…':''):'';return {same_day:say(names.same_day),advance:say(names.advance)};}
 function selectedDeliveryType(){return document.querySelector('input[name="deliveryType"]:checked')?.value||'';}
 function onDeliveryTypeChange(){const today=taajaTodayIndia(),rules=taajaBookingRules(today),type=selectedDeliveryType()||rules.defaultType,date=$('ckDeliveryDate');if(!date)return;if(rules.fixedDate){date.value=rules.fixedDate;date.min=rules.fixedDate;date.max=rules.fixedDate;date.disabled=true;}else if(type==='same_day'){date.value=today;date.min=today;date.max=today;date.disabled=true;}else{date.disabled=false;date.min=rules.minAdvance;date.removeAttribute('max');if(!date.value||date.value<rules.minAdvance)date.value=rules.minAdvance;}onDeliveryDateChange();}
 function onDeliveryDateChange(){const type=selectedDeliveryType(),date=$('ckDeliveryDate')?.value||'',err=taajaBookingError(taajaTodayIndia(),type,date),out=$('ckDeliveryDateText');if(out)out.innerHTML=err?`<span class="msg err">${esc(err)}</span>`:`Requested delivery date<br><b>${esc(taajaFormatDate(date))}</b> · ${taajaDeliveryTypeLabel(type)}`;updatePlaceOrderState();}
@@ -304,7 +335,8 @@ async function openCheckout(){
  const today=taajaTodayIndia(),rules=taajaBookingRules(today);checkoutState={zoneOk:false,gpsOk:false,placing:false};
  const slotOpts=slots.map(s=>`<option value="${s.id}" data-zone="${s.zone_id||''}">${esc(s.label)}</option>`).join('');
  const zoneOpts=zones.map(z=>`<option value="${z.id}">${esc(z.name)}</option>`).join('');
- const typeOpt=(value,label,offLabel)=>{const off=!rules.types.includes(value);return `<div class="pay-option"><input type="radio" id="dt_${value}" name="deliveryType" value="${value}" ${value===rules.defaultType?'checked':''} ${off?'disabled':''} onchange="onDeliveryTypeChange()"><label for="dt_${value}">${label}${off&&offLabel?` <span class="muted">— ${offLabel}</span>`:''}</label></div>`;};
+ const modeBlock=basketModeBlock();
+ const typeOpt=(value,label,offLabel)=>{const blocked=modeBlock[value];const off=!rules.types.includes(value)||!!blocked;if(blocked)offLabel=blocked;return `<div class="pay-option"><input type="radio" id="dt_${value}" name="deliveryType" value="${value}" ${value===rules.defaultType?'checked':''} ${off?'disabled':''} onchange="onDeliveryTypeChange()"><label for="dt_${value}">${label}${off&&offLabel?` <span class="muted">— ${offLabel}</span>`:''}</label></div>`;};
  $('checkoutBody').innerHTML=`<div class="form-field"><label>Recipient name</label><input id="ckName" value="${esc(profile?.full_name||'')}" placeholder="Full name"></div><div class="form-field"><label>Mobile number</label><input id="ckPhone" value="${esc(profile?.phone||'')}" placeholder="10-digit mobile" maxlength="10" inputmode="numeric"></div><div class="form-field"><label>Delivery location (required)</label><div class="gps-row"><button type="button" id="ckGpsBtn" onclick="captureCheckoutLocation()">◎ Use my current location</button><span class="gps-status" id="gpsStatus" aria-live="polite">Your GPS location is required to place an order. We deliver only inside our approved delivery area.</span></div></div><input type="hidden" id="ckLatitude"><input type="hidden" id="ckLongitude"><div class="form-field"><label>House / flat, street</label><input id="ckAddr" placeholder="House number, street"></div><div class="form-field"><label>Landmark (optional)</label><input id="ckLandmark" placeholder="Near…"></div><p class="inline-note">The written address helps our rider find your door. Serviceability is always checked using your GPS location.</p><div class="form-field"><label>Choose your delivery area</label><select id="ckZone" onchange="onZoneChange()"><option value="">Choose an active delivery area</option>${zoneOpts}</select></div><div id="zoneMsg"></div><div class="form-field"><label>Delivery type</label>${typeOpt('same_day','Same-day delivery (today, 2–3 hours)','starts 1 December')}${typeOpt('advance','Advance delivery (choose a date)','')}<label for="ckDeliveryDate" style="margin-top:.6rem">Requested delivery date</label><input id="ckDeliveryDate" type="date" style="width:100%;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-alt);color:var(--text)" oninput="onDeliveryDateChange()" onchange="onDeliveryDateChange()"><div class="delivery-date-display" id="ckDeliveryDateText" aria-live="polite"></div><small class="muted" id="deliveryRuleHint">${esc(rules.hint)} Dates use India time (Asia/Kolkata).</small></div><div class="form-field"><label>Delivery slot (optional)</label><select id="ckSlot"><option value="">Any available slot</option>${slotOpts}</select></div><div class="form-field"><label>Delivery instructions (optional)</label><textarea id="ckNote" maxlength="500" placeholder="Gate, floor, directions…"></textarea></div>${paymentOptionsHtml(onlineOk)}<div id="ckGifts"></div>${couponBoxHtml()}<div class="sum-row"><span>Items subtotal</span><b>${fmt(cartSubtotal())}</b></div><div class="inline-note" id="ckBlockers" aria-live="polite"></div><button class="primary-btn" id="placeOrderBtn" onclick="placeOrder()" disabled>Place COD order</button>`;
  renderCheckoutGifts();
  $('checkoutOverlay').classList.add('open');

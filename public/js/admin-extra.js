@@ -230,8 +230,12 @@ let foEditId = null;
 async function adminFreeOffers() {
   const { data: offers, error } = await supabase.from('free_offers').select('*').order('sort_order').order('created_at', { ascending: false });
   if (error) throw error;
+  // 28 Nov: optional dates and Cash on Delivery per offer, shown only when the database has those columns.
+  const probe = await supabase.from('free_offers').select('cod_allowed').limit(1);
+  window.__foHasWindow = !probe.error;
   const name = (vid) => { const v = currentVariant(vid); return v ? `${v.product.name} · ${v.name}` : 'A size that is no longer sold'; };
-  $('adminBody').innerHTML = `<h2>Free item offers</h2><div class="admin-card"><h3 id="foFormTitle">Add a free item offer</h3><p class="inline-note">Customers can add ONE of the enabled offers to their basket for free. It is available only with online payment (Cash on Delivery is not offered while a free item is chosen) and is checked again on the server at checkout. Catalogue prices are not changed. New offers are saved disabled.</p>
+  const winText = (o) => window.__foHasWindow ? ` · ${o.starts_at || o.ends_at ? `${o.starts_at ? 'from ' + istTime(o.starts_at) : ''}${o.ends_at ? ' until ' + istTime(o.ends_at) : ''}` : 'no end date'} · ${o.cod_allowed ? 'COD allowed' : 'online payment only'}` : '';
+  $('adminBody').innerHTML = `<h2>Free item offers</h2><div class="admin-card"><h3 id="foFormTitle">Add a free item offer</h3><p class="inline-note">Customers can add ONE of the enabled offers to their basket for free. By default it is available only with online payment (Cash on Delivery is not offered while a free item is chosen, unless you allow it below) and is checked again on the server at checkout. Catalogue prices are not changed. New offers are saved disabled.</p>
 <form class="admin-form" onsubmit="saveFreeOffer(event)">
 <div class="form-field"><label for="foTitle">Title shown to customers</label><input id="foTitle" maxlength="60" required placeholder="e.g. Free lemons"></div>
 <div class="form-field"><label for="foDesc">Short description (optional)</label><input id="foDesc" maxlength="160"></div>
@@ -240,8 +244,9 @@ async function adminFreeOffers() {
 <div class="form-field"><label for="foQty">Quantity given free</label><input id="foQty" type="number" min="1" max="10" step="1" value="1"></div>
 <div class="form-field"><label for="foImage">Image</label><select id="foImage"><option value="">Product photo</option></select></div>
 <div class="form-field"><label for="foSort">Display order (lower first)</label><input id="foSort" type="number" step="1" value="0"></div>
+${window.__foHasWindow ? `<div class="form-field"><label for="foStart">Starts (optional)</label><input id="foStart" type="datetime-local"></div><div class="form-field"><label for="foEnd">Ends (optional)</label><input id="foEnd" type="datetime-local"></div><div class="form-field"><label><input id="foCod" type="checkbox"> Also allow Cash on Delivery with this offer</label></div>` : ''}
 <div><button class="primary-btn" id="foSaveBtn">Save as disabled</button> <button class="ghost-btn" type="button" onclick="resetFreeOfferForm()">Clear</button></div><div id="foMsg" aria-live="polite"></div></form></div>
-<div class="admin-card"><h3>All offers</h3>${(offers || []).map(o => `<div class="cart-line"><div class="info"><div class="n">${esc(o.title)} · ${o.is_enabled ? 'Enabled' : 'Disabled'}</div><div class="p">${esc(name(o.variant_id))} × ${Number(o.quantity)}${o.description ? ' · ' + esc(o.description) : ''}</div></div><button class="small-btn" type="button" onclick="editFreeOffer('${esc(o.id)}')">Edit</button> <button class="small-btn" type="button" onclick="toggleFreeOffer('${esc(o.id)}', ${!o.is_enabled})">${o.is_enabled ? 'Disable' : 'Enable'}</button></div>`).join('') || '<div class="empty">No free item offers yet.</div>'}</div>`;
+<div class="admin-card"><h3>All offers</h3>${(offers || []).map(o => `<div class="cart-line"><div class="info"><div class="n">${esc(o.title)} · ${o.is_enabled ? 'Enabled' : 'Disabled'}</div><div class="p">${esc(name(o.variant_id))} × ${Number(o.quantity)}${o.description ? ' · ' + esc(o.description) : ''}${winText(o)}</div></div><button class="small-btn" type="button" onclick="editFreeOffer('${esc(o.id)}')">Edit</button> <button class="small-btn" type="button" onclick="toggleFreeOffer('${esc(o.id)}', ${!o.is_enabled})">${o.is_enabled ? 'Disable' : 'Enable'}</button></div>`).join('') || '<div class="empty">No free item offers yet.</div>'}</div>`;
   window.__freeOffers = offers || [];
   foEditId = null;
   foRenderProducts();
@@ -273,6 +278,10 @@ async function saveFreeOffer(e) {
   const row = { title: $('foTitle').value.trim(), description: $('foDesc').value.trim() || null, variant_id: variant, quantity: qty,
     image_path: $('foImage').value || null, sort_order: Number($('foSort').value) || 0, updated_at: new Date().toISOString() };
   if (!row.title) { msg.innerHTML = '<div class="msg err">Enter a title.</div>'; return; }
+  if (window.__foHasWindow) {
+    row.starts_at = toIso($('foStart').value); row.ends_at = toIso($('foEnd').value); row.cod_allowed = $('foCod').checked;
+    if (row.starts_at && row.ends_at && row.ends_at <= row.starts_at) { msg.innerHTML = '<div class="msg err">The end must be after the start.</div>'; return; }
+  }
   const res = foEditId ? await supabase.from('free_offers').update(row).eq('id', foEditId) : await supabase.from('free_offers').insert({ ...row, is_enabled: false });
   if (res.error) { msg.innerHTML = `<div class="msg err">${esc(res.error.message)}</div>`; return; }
   const was = foEditId; await adminFreeOffers();
@@ -282,6 +291,8 @@ async function editFreeOffer(id) {
   const o = (window.__freeOffers || []).find(x => x.id === id); if (!o) return;
   foEditId = id;
   $('foTitle').value = o.title; $('foDesc').value = o.description || ''; $('foQty').value = o.quantity; $('foSort').value = o.sort_order || 0;
+  const local = (ts) => { if (!ts) return ''; const d = new Date(ts); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+  if (window.__foHasWindow) { $('foStart').value = local(o.starts_at); $('foEnd').value = local(o.ends_at); $('foCod').checked = !!o.cod_allowed; }
   const v = currentVariant(o.variant_id);
   $('foProdQ').value = '';
   foRenderProducts(v?.product.id);
@@ -392,3 +403,108 @@ async function toggleCoupon(id, enable) {
   if (error) { adminError(error); return; }
   await loadAdminTab('coupons');
 }
+
+// ------------------------------------------------------------------ 28 Nov 2026: stock & delivery controls, rider batches
+// Switches are written under the existing admin policies and audited by database triggers; checkout enforces them on the
+// server (stock reservation, instant/next-day per product, bargain switches). Rider batches go through admin-ops.
+const CONTROLS_MIGRATION = '20261128100000_inventory_delivery_controls';
+const controlsMissing = () => `<div class="msg err">These controls need the database update <b>${CONTROLS_MIGRATION}</b>, which has not been applied to this environment yet.</div>`;
+ADMIN_TABS.push(['controls', 'Stock & delivery'], ['dispatch', 'Rider batches']);
+ADMIN_EXTRA_TABS.controls = adminControls;
+ADMIN_EXTRA_TABS.dispatch = adminDispatch;
+
+async function adminControls() {
+  const [{ data: prods, error }, { data: vars }, { data: settings }] = await Promise.all([
+    supabase.from('products').select('*').order('name'),
+    supabase.from('product_variants').select('*').eq('is_active', true).order('sort_order'),
+    supabase.from('store_settings').select('key,value').eq('key', 'bargain_enabled'),
+  ]);
+  if (error) throw error;
+  if (!(prods || []).length || !('instant_delivery_enabled' in prods[0])) { $('adminBody').innerHTML = `<h2>Stock & delivery</h2>${controlsMissing()}`; return; }
+  const ids = (vars || []).map(v => v.id);
+  const { data: inv } = ids.length ? await supabase.from('inventory').select('*').in('variant_id', ids) : { data: [] };
+  const globalOn = (settings || [])[0]?.value?.value !== false;
+  const q = (window.__ctlQuery || '').toLowerCase();
+  const list = (prods || []).filter(p => !q || p.name.toLowerCase().includes(q));
+  const stockOf = (vid) => (inv || []).find(x => x.variant_id === vid) || { quantity_on_hand: 0, quantity_reserved: 0, low_stock_threshold: 0 };
+  $('adminBody').innerHTML = `<h2>Stock & delivery</h2>
+<div class="admin-card"><h3>Bargaining</h3><label class="ctl-row"><input type="checkbox" id="ctlBargainGlobal" ${globalOn ? 'checked' : ''} onchange="setBargainGlobal(this.checked)"> Bargaining is <b>${globalOn ? 'ON' : 'OFF'}</b> for the whole store</label><p class="inline-note">When off, customers cannot send new bulk offers (the server refuses them). Each product can also be switched off below.</p></div>
+<div class="admin-card"><h3>Products</h3><p class="inline-note"><b>Instant</b> = same-day delivery, <b>Next day</b> = scheduled delivery. They are independent: switching one off never changes the other, and checkout refuses a delivery type a product does not allow. <b>Track stock</b> makes checkout reserve stock for that size and refuse orders above the available quantity; untracked sizes stay supplier-fulfilled as today. Add or reduce stock in the Inventory tab.</p>
+<div class="form-field"><label for="ctlSearch">Find product</label><input id="ctlSearch" value="${esc(window.__ctlQuery || '')}" placeholder="Search" oninput="window.__ctlQuery=this.value;clearTimeout(window.__ctlT);window.__ctlT=setTimeout(()=>loadAdminTab('controls'),300)"></div>
+${list.map(p => `<div class="cart-line ctl-product"><div class="info"><div class="n">${esc(p.name)}${p.is_active ? '' : ' · hidden'}</div>
+<div class="ctl-switches"><label><input type="checkbox" ${p.instant_delivery_enabled ? 'checked' : ''} onchange="setProductControl('${esc(p.id)}','instant_delivery_enabled',this.checked)"> ⚡ Instant</label>
+<label><input type="checkbox" ${p.next_day_delivery_enabled ? 'checked' : ''} onchange="setProductControl('${esc(p.id)}','next_day_delivery_enabled',this.checked)"> 📅 Next day</label>
+<label><input type="checkbox" ${p.bargain_enabled ? 'checked' : ''} onchange="setProductControl('${esc(p.id)}','bargain_enabled',this.checked)"> 🤝 Bargain</label></div>
+${(vars || []).filter(v => v.product_id === p.id).map(v => { const s = stockOf(v.id), avail = Number(s.quantity_on_hand) - Number(s.quantity_reserved);
+  return `<div class="p ctl-size"><b>${esc(v.name)}</b> · Total ${Number(s.quantity_on_hand)} · Reserved ${Number(s.quantity_reserved)} · Available <b>${avail}</b>${v.track_stock && Number(s.low_stock_threshold) > 0 && avail <= Number(s.low_stock_threshold) ? ' · <span class="badge badge-low">Low</span>' : ''}
+<label><input type="checkbox" ${v.track_stock ? 'checked' : ''} onchange="setTrackStock('${esc(v.id)}',this.checked)"> Track stock</label>
+<label>Low-stock warning at <input type="number" min="0" step="1" style="width:5rem" value="${Number(s.low_stock_threshold) || 0}" onchange="setLowStock('${esc(v.id)}',this.value)"></label></div>`; }).join('')}
+</div></div>`).join('') || '<div class="empty">No products match.</div>'}</div>`;
+}
+async function setBargainGlobal(on) {
+  if (!confirm(on ? 'Turn bargaining ON for the whole store?' : 'Turn bargaining OFF for the whole store? Customers will not be able to send new offers.')) { await adminControls(); return; }
+  const { error } = await supabase.from('store_settings').upsert({ key: 'bargain_enabled', value: { value: on }, is_public: true, updated_at: new Date().toISOString() }, { onConflict: 'key' });
+  if (error) { notify(error.message); }
+  await adminControls();
+}
+async function setProductControl(id, column, on) {
+  const { error } = await supabase.from('products').update({ [column]: on }).eq('id', id);
+  if (error) { notify(error.message); await adminControls(); return; }
+  notify('Saved.');
+}
+async function setTrackStock(variantId, on) {
+  if (on && !confirm('Track stock for this size? Checkout will refuse orders above the available quantity (add stock in the Inventory tab first).')) { await adminControls(); return; }
+  const { error } = await supabase.from('product_variants').update({ track_stock: on }).eq('id', variantId);
+  if (error) { notify(error.message); }
+  await adminControls();
+}
+async function setLowStock(variantId, raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) { notify('Enter 0 or more.'); return; }
+  const { data: row } = await supabase.from('inventory').select('variant_id').eq('variant_id', variantId).maybeSingle();
+  const res = row ? await supabase.from('inventory').update({ low_stock_threshold: n }).eq('variant_id', variantId)
+    : await supabase.from('inventory').insert({ variant_id: variantId, quantity_on_hand: 0, quantity_reserved: 0, low_stock_threshold: n });
+  if (res.error) { notify(res.error.message); return; }
+  notify('Low-stock warning saved.');
+}
+
+let dispatchSelected = new Set();
+async function adminDispatch() {
+  const me = session?.user?.id;
+  const [{ data: staff }, { data: packed }, { data: active }, wl] = await Promise.all([
+    supabase.from('delivery_staff').select('id,user_id,display_name,is_active,is_available').eq('is_active', true).order('display_name'),
+    supabase.from('orders').select('id,order_number,delivery_date,delivery_type,total_paise,delivery_address_snapshot').eq('status', 'packed').order('delivery_date').limit(200),
+    supabase.from('delivery_assignments').select('order_id,status,delivery_staff_id').in('status', ['assigned', 'accepted', 'picked_up']),
+    supabase.rpc('admin_rider_workload'),
+  ]);
+  if (wl.error && /admin_rider_workload/.test(wl.error.message || '')) { $('adminBody').innerHTML = `<h2>Rider batches</h2>${controlsMissing()}`; return; }
+  const busy = new Set((active || []).map(a => a.order_id));
+  const free = (packed || []).filter(o => !busy.has(o.id));
+  dispatchSelected = new Set([...dispatchSelected].filter(id => free.some(o => o.id === id)));
+  const mine = (staff || []).find(s => s.user_id === me);
+  const myRun = mine ? (active || []).filter(a => a.delivery_staff_id === mine.id) : [];
+  const area = (o) => esc(o.delivery_address_snapshot?.area || o.delivery_address_snapshot?.address_line1 || '');
+  $('adminBody').innerHTML = `<h2>Rider batches</h2>
+<div class="admin-card"><h3>Rider workload</h3>${(wl.data || []).map(r => `<div class="cart-line"><div class="info"><div class="n">${esc(r.display_name)}${r.is_available ? '' : ' · unavailable'}</div><div class="p">Assigned ${r.assigned} · Accepted ${r.accepted} · Picked up ${r.picked_up}</div></div></div>`).join('') || '<div class="empty">No active riders.</div>'}</div>
+<div class="admin-card"><h3>Packed orders waiting for a rider (${free.length})</h3><p class="inline-note">Select up to 20 for one rider, or up to 10 for your own self-pickup run. Orders already assigned are not listed and cannot be assigned twice; the whole batch is saved together or not at all, and each order is recorded in the audit log.</p>
+${free.map(o => `<label class="cart-line"><input type="checkbox" ${dispatchSelected.has(o.id) ? 'checked' : ''} onchange="toggleDispatch('${esc(o.id)}',this.checked)"><div class="info"><div class="n">${esc(o.order_number)}</div><div class="p">${esc(o.delivery_date || '')} · ${o.delivery_type === 'same_day' ? 'Instant' : 'Next day'} · ${fmt(rupees(o.total_paise))}${area(o) ? ' · ' + area(o) : ''}</div></div></label>`).join('') || '<div class="empty">No packed orders are waiting.</div>'}
+<div class="admin-form"><div class="form-field"><label for="dispatchRider">Rider</label><select id="dispatchRider"><option value="">Choose rider</option>${(staff || []).map(s => `<option value="${esc(s.id)}">${esc(s.display_name)}</option>`).join('')}</select></div></div>
+<div class="admin-actions"><button class="primary-btn" onclick="assignBatch(false)">Assign selected to rider (<span id="dispatchCount">${dispatchSelected.size}</span>)</button>${mine ? '<button class="small-btn" onclick="assignBatch(true)">Add selected to my self-pickup</button>' : ''}</div>
+${mine ? '' : '<p class="inline-note">Self-pickup needs your account to have a delivery profile (invite yourself as delivery staff in the Delivery tab).</p>'}</div>
+${mine ? `<div class="admin-card"><h3>My self-pickup run (${myRun.length})</h3>${myRun.map(a => { const o = (packed || []).find(x => x.id === a.order_id); return `<div class="cart-line"><div class="info"><div class="n">${esc(o?.order_number || a.order_id)}</div><div class="p">${esc(a.status.replace('_', ' '))}</div></div></div>`; }).join('') || '<div class="empty">Nothing in your run.</div>'}<p class="inline-note">Complete each order one by one from <button class="small-btn" onclick="openDeliveries()">My deliveries</button> (pick up, then delivered).</p></div>` : ''}`;
+}
+function toggleDispatch(id, on) { if (on) dispatchSelected.add(id); else dispatchSelected.delete(id); const c = $('dispatchCount'); if (c) c.textContent = dispatchSelected.size; }
+async function assignBatch(self) {
+  const ids = [...dispatchSelected], max = self ? 10 : 20;
+  if (!ids.length || ids.length > max) { notify(`Select 1 to ${max} orders.`); return; }
+  let staffId = $('dispatchRider')?.value;
+  if (self) { const { data } = await supabase.from('delivery_staff').select('id').eq('user_id', session?.user?.id).maybeSingle(); staffId = data?.id; }
+  if (!staffId) { notify('Choose a rider.'); return; }
+  if (!confirm(self ? `Add ${ids.length} orders to your self-pickup run?` : `Assign ${ids.length} orders to this rider?`)) return;
+  const { data, error } = await supabase.functions.invoke('admin-ops', { body: { action: 'assign_delivery_batch', delivery_staff_id: staffId, order_ids: ids, self_pickup: self } });
+  if (error || !data?.success) { notify(data?.error || error?.message || 'The orders could not be assigned.'); return; }
+  dispatchSelected = new Set();
+  notify(`${data.result.assigned} orders assigned.`);
+  await adminDispatch();
+}
+Object.assign(window, { setBargainGlobal, setProductControl, setTrackStock, setLowStock, toggleDispatch, assignBatch });

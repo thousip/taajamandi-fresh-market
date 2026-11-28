@@ -58,6 +58,15 @@ Deno.serve(async(req:Request)=>{
    await admin.from("audit_logs").insert({actor_id:user.id,action:"delivery_assigned",entity_type:"order",entity_id:body.order_id,metadata:{delivery_staff_id:body.delivery_staff_id}});
    return reply({success:true,assignment:data});
   }
+  if(body.action==="assign_delivery_batch"){
+   // 28 Nov 2026: one rider, up to 20 packed orders (self-pickup: own delivery profile, up to 10); all-or-nothing and
+   // audited per order in admin_assign_delivery_batch. Orders already assigned are refused, never silently moved.
+   const ids=Array.isArray(body.order_ids)?body.order_ids:[];const self=body.self_pickup===true;
+   if(!uuid(body.delivery_staff_id)||!ids.length||ids.length>(self?10:20)||!ids.every(uuid))return reply({error:self?"Choose 1 to 10 packed orders":"Choose a rider and 1 to 20 packed orders"},400);
+   const {data,error}=await admin.rpc("admin_assign_delivery_batch",{p_actor_id:user.id,p_delivery_staff_id:body.delivery_staff_id,p_order_ids:ids,p_self_pickup:self});
+   if(error)return reply({error:["22023","42501","P0002"].includes(error.code??"")?error.message:"The orders could not be assigned"},error.code==="42501"?403:409);
+   return reply({success:true,result:data});
+  }
   // Staff roles (Phase 1C): admins only; every role change goes through admin_grant_staff_role /
   // admin_revoke_staff_role, which write the role and its audit entry in one transaction.
   const STAFF_ROLES=["packer_staff","delivery_staff"];
