@@ -27,6 +27,8 @@ export const PRODUCTION_HOSTS = Object.freeze([
   "taajamandi-git-main-toxic-6dab.vercel.app",
   "tajjamandi.in",
   "www.tajjamandi.in",
+  // Staff-only Vercel project (28 Nov 2026, owner decision); vercel.json sends every path there to /staff.html.
+  "taajamandi-staff.vercel.app",
 ]);
 
 export function projectRefFromUrl(url) {

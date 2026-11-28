@@ -21,6 +21,7 @@ test("production build selects the production project", () => {
   assert.equal(c.projectRef, PRODUCTION_REF);
   assert.equal(c.imagePublicBase, null);
   assert.ok(c.allowedHosts.includes("taajamandi.vercel.app"));
+  assert.ok(c.allowedHosts.includes("taajamandi-staff.vercel.app"), "staff-only project may run the production build");
 });
 
 test("production build fails without configuration or with the QA project", () => {
