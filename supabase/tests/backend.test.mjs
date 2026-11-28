@@ -1386,3 +1386,143 @@ test("payment safety: unpaid online orders never reach the packer queue; paid on
   const q2 = await as(U.packer, async () => (await one(`select public.packer_queue() r`)).r, { role: "authenticated", now: NOW });
   assert.ok(q2.map((o) => o.id).includes(unpaid.order_id), "visible once verified paid");
 });
+
+// ---- 28 Nov 2026: inventory and delivery controls, bargain switches, rider batches, offer windows ----------------------
+const stockOf = async (v) => one(`select quantity_on_hand::int h, quantity_reserved::int r from public.inventory where variant_id=$1`, [v]);
+const sameDay = async (user, addr, lines, now = "2026-12-02 09:00+05:30") => {
+  await cartOf(user, lines);
+  return as(null, async () => (await one(`select public.create_order_from_cart($1,$2,$3,null,'cod',null,'2026-12-02'::date,'same_day') r`, [user, addr, ZONE])).r, { now });
+};
+
+test("controls default to today's behaviour: nothing tracked, both delivery modes on, bargain on", async () => {
+  const p = await one(`select instant_delivery_enabled i, next_day_delivery_enabled n, bargain_enabled b from public.products where id=$1`, [P.tomato]);
+  assert.deepEqual(p, { i: true, n: true, b: true });
+  assert.equal((await one(`select track_stock t from public.product_variants where id=$1`, [V.t1k])).t, false);
+  const o = await place(U.cust, ADDR, { [V.t1k]: 3 });
+  assert.ok(o.order_id, "untracked sizes are not limited by warehouse stock");
+  await admin(o.order_id, "cancelled", "test");
+});
+
+test("tracked stock: reserved atomically at checkout, never oversold, released once on cancel, consumed on delivery", async () => {
+  await db.exec(`insert into public.inventory(variant_id, quantity_on_hand, quantity_reserved) values ('${V.banana}', 5, 0)
+    on conflict (variant_id) do update set quantity_on_hand = 5, quantity_reserved = 0;
+    update public.product_variants set track_stock = true where id = '${V.banana}';`);
+  const a = await place(U.cust, ADDR, { [V.banana]: 3 });
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 3 });
+  await rejects(place(U.other, ADDR2, { [V.banana]: 3 }), /Only 2 left of Banana/);
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 3 }, "a refused checkout reserves nothing");
+  const b = await place(U.other, ADDR2, { [V.banana]: 2 });
+  await rejects(place(U.cust, ADDR, { [V.banana]: 1 }), /out of stock/);
+  const pub = await as(null, async () => (await db.query(`select * from public.catalogue_stock() where variant_id=$1`, [V.banana])).rows[0], { role: "anon" });
+  assert.equal(Number(pub.available), 0);
+  // admin cancel (the function releases itself): the trigger closes the reservation without releasing twice
+  await admin(a.order_id, "cancelled", "test");
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 2 });
+  assert.equal((await one(`select status from public.inventory_reservations where order_id=$1`, [a.order_id])).status, "released");
+  // any other cancel path: the trigger releases
+  await db.query(`update public.orders set status='cancelled' where id=$1`, [b.order_id]);
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 0 });
+  assert.equal((await one(`select count(*)::int n from public.inventory_transactions where reference_id=$1 and transaction_type='release'`, [b.order_id])).n, 1);
+  // delivery consumes: on-hand and reserved both drop once
+  const c = await place(U.cust, ADDR, { [V.banana]: 2 }, { date: "2026-12-04" });
+  await admin(c.order_id, "confirmed"); await packer(c.order_id, "processing"); await packer(c.order_id, "packed");
+  await assign(c.order_id);
+  const aid = (await one(`select id from public.delivery_assignments where order_id=$1`, [c.order_id])).id;
+  await rider(aid, "accepted"); await rider(aid, "picked_up"); await rider(aid, "delivered");
+  assert.deepEqual(await stockOf(V.banana), { h: 3, r: 0 });
+  assert.equal((await one(`select status from public.inventory_reservations where order_id=$1`, [c.order_id])).status, "consumed");
+  await db.exec(`update public.product_variants set track_stock = false where id = '${V.banana}'`);
+});
+
+test("low stock: public catalogue flags low stock at the threshold; no quantity published for untracked sizes; reservations not public", async () => {
+  await db.exec(`update public.product_variants set track_stock = true where id = '${V.banana}';
+    update public.inventory set quantity_on_hand = 10, quantity_reserved = 0, low_stock_threshold = 10 where variant_id = '${V.banana}';`);
+  const rows = await as(null, async () => (await db.query(`select variant_id, track_stock, available::int a, low_stock from public.catalogue_stock()`)).rows, { role: "anon" });
+  const ban = rows.find((r) => r.variant_id === V.banana), tom = rows.find((r) => r.variant_id === V.t1k);
+  assert.deepEqual([ban.a, ban.low_stock], [10, true]);
+  assert.equal(tom.a, null, "untracked: no quantity published");
+  const seen = await as(U.cust, async () => (await db.query(`select * from public.inventory_reservations`)).rows, { role: "authenticated" });
+  assert.equal(seen.length, 0, "customers cannot read reservations");
+  await db.exec(`update public.product_variants set track_stock = false where id = '${V.banana}'`);
+});
+
+test("delivery modes are independent: instant off still allows next-day, next-day off still allows instant", async () => {
+  await db.exec(`update public.products set instant_delivery_enabled = false where id = '${P.tomato}'`);
+  await rejects(sameDay(U.cust, ADDR, { [V.t1k]: 1 }), /not available for instant \(same-day\) delivery/);
+  const nd = await place(U.cust, ADDR, { [V.t1k]: 1 }, { date: "2026-12-05" });
+  assert.ok(nd.order_id, "next-day still works with instant off");
+  assert.equal((await one(`select next_day_delivery_enabled n from public.products where id=$1`, [P.tomato])).n, true);
+  await admin(nd.order_id, "cancelled", "test");
+  await db.exec(`update public.products set instant_delivery_enabled = true, next_day_delivery_enabled = false where id = '${P.tomato}'`);
+  await rejects(place(U.cust, ADDR, { [V.t1k]: 1 }, { date: "2026-12-06" }), /not available for next-day delivery/);
+  const sd = await sameDay(U.cust, ADDR, { [V.t1k]: 1 });
+  assert.ok(sd.order_id, "instant still works with next-day off");
+  await admin(sd.order_id, "cancelled", "test");
+  await db.exec(`update public.products set next_day_delivery_enabled = true where id = '${P.tomato}'`);
+  const audit = await one(`select count(*)::int n from public.audit_logs where action='control_changed' and entity_id=$1`, [P.tomato]);
+  assert.ok(audit.n >= 3, "switch changes are audited");
+});
+
+test("bargain switches: global off and product off refuse new requests on the server", async () => {
+  const submit = () => as(U.cust, () => one(`select public.submit_bargain_request($1,10,30000,null) r`, [V.t1k]), { role: "authenticated", now: NOW });
+  await db.exec(`update public.store_settings set value='{"value": false}' where key='bargain_enabled'`);
+  await rejects(submit(), /Bargaining is paused/);
+  await db.exec(`update public.store_settings set value='{"value": true}' where key='bargain_enabled'; update public.products set bargain_enabled=false where id='${P.tomato}'`);
+  await rejects(submit(), /not available for this product/);
+  await db.exec(`update public.products set bargain_enabled=true where id='${P.tomato}'`);
+});
+
+test("rider batch: packed orders only, no duplicates, limits 20 / self-pickup 10, all-or-nothing, server-only", async () => {
+  const packed = [];
+  for (let i = 0; i < 3; i++) {
+    const o = await place(U.cust, ADDR, { [V.t1k]: 1 }, { date: `2026-12-1${i}` });
+    await admin(o.order_id, "confirmed"); await packer(o.order_id, "processing"); await packer(o.order_id, "packed");
+    packed.push(o.order_id);
+  }
+  const pending = (await place(U.cust, ADDR, { [V.t1k]: 1 }, { date: "2026-12-14" })).order_id;
+  const batch = (ids, self = false, actor = U.admin, staff = STAFF) => as(null, () => one(`select public.admin_assign_delivery_batch($1,$2,$3::uuid[],$4) r`, [actor, staff, ids, self]));
+  await rejects(batch([packed[0], pending]), /not packed/);
+  assert.equal((await one(`select count(*)::int n from public.delivery_assignments where order_id=$1`, [packed[0]])).n, 0, "all-or-nothing");
+  await rejects(batch([packed[0], packed[0]]), /selected twice/);
+  await rejects(batch(Array.from({ length: 21 }, (_, i) => id(9000 + i))), /between 1 and 20/);
+  await rejects(batch(Array.from({ length: 11 }, (_, i) => id(9000 + i)), true), /between 1 and 10/);
+  await rejects(batch([packed[0]], false, U.cust), /Not authorized/);
+  await rejects(batch([packed[0]], true), /your own delivery profile/);
+  const r = (await batch(packed.slice(0, 2))).r;
+  assert.equal(r.assigned, 2);
+  await rejects(batch([packed[1]]), /already assigned/);
+  assert.equal((await one(`select count(*)::int n from public.audit_logs where action='delivery_assigned' and metadata->>'batch_id'=$1`, [r.batch_id])).n, 2);
+  const wl = await as(U.admin, async () => (await db.query(`select assigned from public.admin_rider_workload() where delivery_staff_id=$1`, [STAFF])).rows[0], { role: "authenticated" });
+  assert.ok(wl.assigned >= 2);
+  await rejects(as(U.cust, () => db.query(`select * from public.admin_rider_workload()`), { role: "authenticated" }), /Not authorized/);
+  await rejects(as(U.admin, () => db.query(`select public.admin_assign_delivery_batch($1,$2,$3::uuid[],false)`, [U.admin, STAFF, [packed[2]]]), { role: "authenticated" }), /permission denied/);
+  for (const o of [...packed, pending]) await admin(o, "cancelled", "test").catch(() => {});
+});
+
+test("free offers: dates limit when an offer can be chosen; COD only when the offer allows it", async () => {
+  const fo = (await asUser(U.admin, `insert into public.free_offers(title, variant_id, quantity, is_enabled, starts_at, ends_at) values ('Window', $1, 1, true, '2026-11-01', '2026-11-10') returning id`, [V.banana])).rows[0];
+  await rejects(asAuth(U.cust, `select public.set_cart_free_offer($1) r`, [fo.id]), /no longer available/);
+  await asUser(U.admin, `update public.free_offers set ends_at = '2026-12-31' where id = $1`, [fo.id]);
+  await asAuth(U.cust, `select public.set_cart_free_offer($1) r`, [fo.id]);
+  await rejects(placeV3(U.cust, ADDR, { [V.t1k]: 1 }, "cod"), /Cash on Delivery is not available with a free item/);
+  await asUser(U.admin, `update public.free_offers set cod_allowed = true where id = $1`, [fo.id]);
+  await asAuth(U.cust, `select public.set_cart_free_offer($1) r`, [fo.id]);
+  const o = await placeV3(U.cust, ADDR, { [V.t1k]: 1 }, "cod");
+  assert.equal(o.free_offer.id, fo.id);
+  await admin(o.order_id, "cancelled", "test");
+  await asUser(U.admin, `update public.free_offers set is_enabled = false where id = $1`, [fo.id]);
+});
+
+test("controls rollback: refuses while switches are changed; once reset it runs and orders stay untouched", async () => {
+  const rb = readFileSync(path.join(here, "..", "rollback", "20261128100000_inventory_delivery_controls_rollback.sql"), "utf8");
+  await db.exec("begin");
+  try { await rejects(db.exec(rb), /Rollback refused/); } finally { await db.exec("rollback"); }
+  const before = await one(`select (select count(*)::int from public.orders) o, (select count(*)::int from public.order_items) i`);
+  await db.exec("begin");
+  try {
+    await db.exec(`update public.free_offers set starts_at = null, ends_at = null, cod_allowed = false; update public.inventory set low_stock_threshold = 0;`);
+    await db.exec(rb);
+    assert.equal((await one(`select to_regclass('public.inventory_reservations') t`)).t, null);
+    assert.deepEqual(await one(`select (select count(*)::int from public.orders) o, (select count(*)::int from public.order_items) i`), before);
+  } finally { await db.exec("rollback"); }
+});
