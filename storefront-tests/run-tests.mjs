@@ -1728,7 +1728,7 @@ test("phone OTP sign-in: asks Supabase for an OTP without creating a new account
   w.document.getElementById("authPhone").value = "98765 43210";
   await w.submitAuth();
   assert.deepEqual(plain(fake.otpRequests), [{ phone: "+919876543210", options: { shouldCreateUser: false } }]);
-  assert.match(w.document.getElementById("authMsg").textContent, /OTP sent/);
+  assert.match(w.document.getElementById("authMsg").textContent, /an OTP is on its way/);
   w.document.getElementById("authOtp").value = "123456";
   await w.submitAuth();
   assert.deepEqual(plain(fake.otpVerifies), [{ phone: "+919876543210", token: "123456", type: "sms" }]);
@@ -1755,15 +1755,20 @@ test("phone OTP: invalid number, short code and a wrong code are refused; nothin
   assert.ok(w.document.getElementById("authOverlay").classList.contains("open"));
 });
 
-test("phone OTP sign-in for a number with no account explains it instead of creating one", async () => {
+test("phone OTP sign-in never reveals whether a number has an account, and never creates one", async () => {
+  const known = await boot();
+  known.w.openAuth(); known.w.setAuthMethod("phone");
+  known.w.document.getElementById("authPhone").value = "9876543210";
+  await known.w.submitAuth();
   const { w, fake } = await boot();
   fake.otpError = "Signups not allowed for otp";
   w.openAuth();
   w.setAuthMethod("phone");
   w.document.getElementById("authPhone").value = "9876543210";
   await w.submitAuth();
-  assert.match(w.document.getElementById("authMsg").textContent, /No account uses this mobile number yet/);
-  assert.equal(w.document.getElementById("authOtp"), null, "no OTP box when nothing was sent");
+  assert.equal(w.document.getElementById("authMsg").textContent, known.w.document.getElementById("authMsg").textContent, "same message either way");
+  assert.ok(w.document.getElementById("authOtp"), "same next step either way");
+  assert.deepEqual(JSON.parse(JSON.stringify(fake.otpRequests))[0].options, { shouldCreateUser: false });
 });
 
 test("phone OTP sign-up is explicit (Create account) and carries the name", async () => {

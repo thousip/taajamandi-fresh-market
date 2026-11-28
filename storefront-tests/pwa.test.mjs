@@ -27,7 +27,7 @@ test("manifest: installable fields and icons that exist", () => {
   }
   const html = readFileSync(path.join(root, "index.html"), "utf8");
   assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest">/);
-  assert.match(html, /<meta name="theme-color" content="#1B6B3C">/);
+  assert.match(html, new RegExp(`<meta name="theme-color" content="${m.theme_color}">`), "page and manifest use the same theme colour");
 });
 
 function loadWorker({ online = true } = {}) {

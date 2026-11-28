@@ -1,6 +1,40 @@
 # Phone OTP login: Supabase Auth + MSG91 (setup and activation)
 
-Status (24 Nov 2026): **the code is built and tested offline. Nothing is deployed, the hook isn't enabled, and phone login isn't enabled in either project.** None of the steps below have been done yet. QA comes first. Production needs the owner's approval.
+Status (28 Nov 2026):
+- `send-sms-otp` is deployed to **QA only** (24 Nov). It refuses every request until its secrets are set.
+- The Send SMS hook and phone login are **off** in QA and production.
+- No SMS has ever been sent, and none was sent or tested tonight.
+- Production needs the owner's approval.
+
+## Decisions from the 28 Nov overnight brief
+- **Provider:** MSG91, identified from the owner's earlier request (24 Nov). MSG91's documentation pages couldn't be read (they're rendered by JavaScript), so the endpoint and template variable aren't guessed: they come from secrets copied out of the MSG91 dashboard's API sample. If MSG91's sample differs from the request shape below, the adapter has to change before the first QA test.
+- **Who handles the OTP:** the brief describes OTP generation, hashed storage, expiry, attempt limits, resend cooldown, single use and replay protection. On 24 Nov the owner asked that these stay in **Supabase Auth**, with no separate OTP system or OTP table. That is kept, because Supabase Auth already provides each of them:
+  - it generates the code;
+  - it stores only a hash on the user record;
+  - the code expires (Auth → Providers → Phone → OTP expiry);
+  - a code works once;
+  - there's a resend interval (default 60 s) and SMS and verification rate limits (Auth → Rate Limits).
+- **What this function adds on top:**
+  - signature checks (Standard Webhooks);
+  - a timestamp tolerance;
+  - a replay guard on `webhook-id`;
+  - Indian number normalisation;
+  - masked logs (never the OTP, key or full number).
+- **Generic responses:** the website now shows the same message, and the same next step, whether or not a number has an account. Supabase's own API still answers differently for unknown numbers (SECURITY_AUDIT M-2), so set a low SMS rate limit before enabling phone login.
+- **Placeholder names** are in `.env.example` (names only; real values go in Supabase Edge Function secrets).
+
+## How to add your SMS key later (owner, about 10 minutes)
+1. Supabase → project **tcdpbutitfrtunarhxhz (QA)** → Edge Functions → Secrets → add `MSG91_AUTH_KEY`, `MSG91_TEMPLATE_ID`, `MSG91_TEMPLATE_VAR` and `MSG91_API_URL`. Type the values there yourself; never paste them in chat, GitHub or Vercel.
+2. Auth → Hooks → Send SMS → HTTPS → URL `https://tcdpbutitfrtunarhxhz.supabase.co/functions/v1/send-sms-otp` → **Generate secret**, then save it as the `SEND_SMS_HOOK_SECRET` secret.
+3. Auth → Rate Limits: set SMS sent per hour low (for example 30). Auth → Providers → Phone: enable it.
+
+## How to test SMS OTP later (owner, on QA only)
+1. Open the QA preview (any Vercel preview of this branch shows the red QA banner).
+2. Sign in → Mobile OTP → **Create account** → enter **your own** mobile number → one SMS should arrive with the DLT-approved text.
+3. Enter the code → you're signed in. Sign out, then sign in by phone again (a second SMS).
+4. In Supabase → Edge Functions → `send-sms-otp` → Logs: you should see only `sent via msg91 to 91******NN`.
+5. Try a wrong code (refused) and an email login (still works).
+6. Only then decide about production (same steps on `qebdpjzhbqzjbvjqeztl`, with your approval).
 
 ## How it works
 
@@ -126,7 +160,7 @@ Logs show only a masked number (`91******10`) and a short reason. They never sho
 | vitest | 30/30 pass |
 | Policies and PWA | 6/6 pass |
 
-**Not tested yet:** the real Deno runtime (Deno isn't installed here), the real MSG91 API and real Supabase Auth. The QA test below covers these.
+**Not tested yet** (mocked tests only; no real SMS): the real Deno runtime (Deno isn't installed here), the real MSG91 API and real Supabase Auth. The QA test below covers these.
 
 ## QA test (after DLT approval and MSG91 setup)
 
