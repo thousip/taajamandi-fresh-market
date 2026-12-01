@@ -86,3 +86,14 @@
   - `admin-ops` actions limited by zone.
 - **Rule:** only the owner can assign zone admins.
 - **Impact:** this touches RLS on several tables and every admin function. I couldn't find a record of the "previously agreed rule" in this project, so I'm asking before building it.
+
+## 5. Update 2 Dec 2026 — automatic confirmation and booking limits (QA)
+- `private.try_auto_confirm(order)` is the single place that confirms an order automatically. It needs:
+  - the order is pending;
+  - payment is done (COD follows the existing COD policy);
+  - no line is waiting for stock;
+  - all sizes and products are still active and available.
+- It runs after checkout, after a verified payment (trigger on `orders.payment_status`) and after stock is allocated to a booking (trigger on `order_items.fulfilment_status`).
+- Switch: `store_settings.auto_confirm_orders` (on in QA).
+- Advance bookings beyond stock are capped by `product_variants.advance_booking_limit` (blank = no limit). The size row is locked so two checkouts cannot pass the limit together.
+- Zone stock and Zone Admin: decided in ZONE_INVENTORY_ARCHITECTURE.md and ADMIN_PERMISSION_MATRIX.md.
