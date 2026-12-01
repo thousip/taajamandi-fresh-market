@@ -2512,3 +2512,42 @@ test("IA admin: Instant orders and Advance bookings are separate views; waiting 
   assert.deepEqual(JSON.parse(JSON.stringify(call.body)), { action: "allocate_bookings", variant_id: V.c1k });
   assert.match(env.alerts.at(-1), /Allocated 1 booking line \(3 units\)\. Still waiting: 0/);
 });
+
+// ---------------- Prepaid bulk (bargain) orders (2 Dec 2026) ----------------
+test("bulk: an accepted offer shows Awaiting payment; paying online sends a bulk order (never COD) and opens Razorpay", async () => {
+  const db = fixtures();
+  const BID = uid(890);
+  db.bargain_requests = [{ id: BID, user_id: USER, product_id: TOMATO, variant_id: V.t1k, product_name: "Tomato", variant_name: "1 kg", quantity_kg: 10, rate_per_kg_paise: 4000, regular_estimate_paise: 40000, offer_total_paise: 30000, agreed_total_paise: 30000, status: "approved", payment_due_at: "2026-12-03T04:00:00Z", order_id: null, created_at: "2026-12-02T03:00:00Z" }];
+  db.bargain_offer_history = [];
+  const { w, $, fake } = await boot({ db, now: IA_NOW, session: { user: { id: USER, email: "test@example.test" } } });
+  fake.onlineEnabled = true;
+  await w.openMyBargains();
+  await until(() => /Awaiting payment/.test($("bargainsBody").textContent));
+  assert.match($("bargainsBody").textContent, /cash on delivery is not available/);
+  await w.openBargainCheckout(BID);
+  assert.equal($("pay_cod"), null, "no cash on delivery option");
+  assert.match($("placeOrderBtn").textContent, /Pay ₹300 online/);
+  await w.captureCheckoutLocation();
+  $("ckZone").value = ZONE;
+  w.onZoneChange();
+  assert.match($("zoneMsg").textContent, /Total to pay online: ₹300/);
+  $("ckAddr").value = "1-2-3 Test Street";
+  w.updatePlaceOrderState();
+  assert.ok(!$("placeOrderBtn").disabled);
+  await w.placeBargainOrder();
+  const body = fake.invokes.find((i) => i.fn === "create-order").body;
+  assert.equal(body.mode, "bargain");
+  assert.equal(body.bargain_id, BID);
+  assert.equal(body.payment_method, undefined, "the server decides: online only");
+  await until(() => fake.invokes.some((i) => i.fn === "payment-ops" && i.body.action === "start"));
+});
+
+test("bulk: an expired payment window shows no Pay button", async () => {
+  const db = fixtures();
+  db.bargain_requests = [{ id: uid(891), user_id: USER, product_id: TOMATO, variant_id: V.t1k, product_name: "Tomato", variant_name: "1 kg", quantity_kg: 10, rate_per_kg_paise: 4000, regular_estimate_paise: 40000, offer_total_paise: 30000, agreed_total_paise: 30000, status: "accepted", payment_due_at: "2026-12-01T04:00:00Z", order_id: null, created_at: "2026-11-30T03:00:00Z" }];
+  db.bargain_offer_history = [];
+  const { w, $ } = await boot({ db, now: IA_NOW, session: { user: { id: USER, email: "test@example.test" } } });
+  await w.openMyBargains();
+  await until(() => /Payment window closed/.test($("bargainsBody").textContent));
+  assert.equal($("bargainsBody").querySelector(".primary-btn"), null);
+});

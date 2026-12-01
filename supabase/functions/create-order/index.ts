@@ -1,4 +1,6 @@
-// create-order (v9, 1 Dec 2026): "group" mode — a basket with Instant and Advance lines becomes one checkout group
+// create-order (v10, 2 Dec 2026): "bargain" mode turns an accepted bulk offer into ONE prepaid order (create_bargain_order;
+// online payment only, never COD, even if the request says otherwise).
+// v9 (1 Dec 2026): "group" mode — a basket with Instant and Advance lines becomes one checkout group
 // (create_checkout_group: an Instant order for today and an Advance order, one delivery fee, one payment). Single-mode
 // requests are unchanged.
 // v8 (launch build): optional coupon (create_order_from_cart_v3, validated on the server);
@@ -99,13 +101,14 @@ Deno.serve(async (req) => {
       return reply({ error: "Invalid delivery slot" }, 400);
     // v7: 'online' (Razorpay, paid through payment-ops) is accepted only when Razorpay keys are configured for this
     // project; live keys additionally need TAAJA_ALLOW_LIVE_PAYMENTS=true. Otherwise Cash on Delivery only.
-    const requested = b.payment_method || "cod";
+    const isBargain = b.mode === "bargain";
+    const requested = isBargain ? "online" : (b.payment_method || "cod"); // bulk orders are prepaid only
     if (requested !== "cod" && requested !== "online")
       return reply({ error: "Choose Cash on Delivery or online payment." }, 400);
     if (requested === "online") {
       const kid = Deno.env.get("RAZORPAY_KEY_ID") ?? "", ks = Deno.env.get("RAZORPAY_KEY_SECRET") ?? "";
       const onlineOk = Boolean(kid && ks) && (!kid.startsWith("rzp_live_") || Deno.env.get("TAAJA_ALLOW_LIVE_PAYMENTS") === "true");
-      if (!onlineOk) return reply({ error: "Online payment is not available yet. Please choose Cash on Delivery." }, 400);
+      if (!onlineOk) return reply({ error: isBargain ? "Bulk orders are paid online, and online payment is not available yet. Please try again later." : "Online payment is not available yet. Please choose Cash on Delivery." }, 400);
     }
     const paymentMethod = requested === "online" ? "razorpay" : "cod";
     const isGroup = b.mode === "group";
@@ -119,6 +122,7 @@ Deno.serve(async (req) => {
       if (typeof b.idempotency_key !== "string" || !/^[A-Za-z0-9_-]{8,80}$/.test(b.idempotency_key))
         return reply({ error: "Invalid checkout request" }, 400);
     }
+    if (isBargain && !uuid.test(b.bargain_id || "")) return reply({ error: "Invalid bulk offer" }, 400);
     const scheduleError = isGroup ? null : bookingError(today(), b.delivery_type, b.requested_delivery_date);
     if (scheduleError) return reply({ error: scheduleError }, 400);
 
@@ -154,7 +158,12 @@ Deno.serve(async (req) => {
       Number.isInteger(b.expected_total_paise) && b.expected_total_paise >= 0 ? b.expected_total_paise : null;
     const coupon = typeof b.coupon_code === "string" && /^[A-Za-z0-9-]{3,30}$/.test(b.coupon_code.trim()) ? b.coupon_code.trim() : null;
     if (b.coupon_code && !coupon) return reply({ error: "Enter a valid coupon code." }, 400);
-    const { data: order, error } = isGroup
+    const { data: order, error } = isBargain
+      ? await db.rpc("create_bargain_order", {
+          p_user_id: user.id, p_bargain_id: b.bargain_id, p_address_id: b.address_id, p_delivery_zone_id: b.delivery_zone_id,
+          p_delivery_type: b.delivery_type, p_delivery_date: b.requested_delivery_date, p_delivery_slot_id: b.delivery_slot_id ?? null,
+        })
+      : isGroup
       ? await db.rpc("create_checkout_group", {
           p_user_id: user.id,
           p_address_id: b.address_id,
@@ -186,11 +195,12 @@ Deno.serve(async (req) => {
       const m = error.message || "";
       const safe = m.includes("cart is empty")
         ? "Your cart is empty"
-        : /delivery|Delivery|slot|minimum order|no longer available|Prices or offers changed|^Coupon |coupon code is not valid|out of stock|Only [0-9.]+ left|left for Instant|Choose Instant or Advance|Instant delivery is for today/.test(m)
+        : /delivery|Delivery|slot|minimum order|no longer available|Prices or offers changed|^Coupon |coupon code is not valid|out of stock|Only [0-9.]+ left|left for Instant|Choose Instant or Advance|Instant delivery is for today|bulk offer|Bulk offer|can be booked for Advance|not available right now/.test(m)
           ? m
           : "Unable to place order. Please review your cart and try again.";
       return reply({ error: safe }, 409);
     }
+    if (isBargain && (order as { expired?: boolean })?.expired) return reply({ error: "This bulk offer has expired. Please send a new request.", expired: true }, 409);
     return reply(isGroup ? { success: true, group: order } : { success: true, order }, 201);
   } catch (e) {
     console.error(e);

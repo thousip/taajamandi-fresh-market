@@ -298,9 +298,11 @@ Deno.serve(async (req) => {
           if (error) summary.errors++; else summary.expired++;
         } else summary.waiting++;
       }
+      // 2 Dec 2026: accepted bulk offers not paid in time expire (their unpaid order is cancelled; nothing goes to a basket).
+      const { data: bulk } = await db.rpc("expire_bargain_offers");
       const { data: refunds } = await db.from("orders").select("order_number,total_paise")
         .eq("payment_method", "razorpay").eq("status", "cancelled").eq("payment_status", "paid").limit(50);
-      return reply({ success: true, ...summary, refund_needed: refunds || [] });
+      return reply({ success: true, ...summary, bulk_offers_expired: (bulk as { expired?: number } | null)?.expired ?? 0, refund_needed: refunds || [] });
     }
     return reply({ error: "Unknown payment action" }, 400);
   } catch (e) {
