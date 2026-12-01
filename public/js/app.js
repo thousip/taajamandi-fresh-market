@@ -10,9 +10,9 @@ Object.defineProperty(window,'adminBargainFilter',{get:()=>adminBargainFilter,se
 $('localityBtn').addEventListener('click',checkHomeServiceability);
 $('bargainOverlay').addEventListener('click',e=>{if(e.target.id==='bargainOverlay')closeBargain();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('bargainOverlay').classList.contains('open'))closeBargain();});
-$('categories').addEventListener('click',e=>{const b=e.target.closest('.chip');if(!b)return;setCategory(b.dataset.cat);});
-window.addEventListener('popstate',()=>{setCategory(categoryFromPath(location.pathname)||'all',{push:false});});
-{const initialCat=categoryFromPath(location.pathname);if(initialCat){activeCat=initialCat;applyCategoryMeta();}}
+$('categories').addEventListener('click',e=>{const b=e.target.closest('[data-cat]');if(!b)return;setCategory(b.dataset.cat);});
+window.addEventListener('popstate',()=>{if(location.pathname.replace(/[/]+$/,'')==='/account'){if(session)showProfile({push:false});else setCategory('all',{push:false});return;}setCategory(categoryFromPath(location.pathname)||'all',{push:false});});
+{const initialCat=categoryFromPath(location.pathname);if(initialCat){activeCat=initialCat;applyCategoryMeta();showView('category');}}
 $('searchInput').addEventListener('input',e=>{searchTerm=e.target.value;renderGrid();});
 $('cartBtn').addEventListener('click',openCart);$('closeCart').addEventListener('click',closeCart);$('closeCheckout').addEventListener('click',closeCheckout);$('browseBtn')?.addEventListener('click',()=>$('catalogue').scrollIntoView({behavior:'smooth'}));
 $('weightOverlay').addEventListener('click',e=>{if(e.target.id==='weightOverlay')closeWeightPopup();});$('productDetailOverlay').addEventListener('click',e=>{if(e.target.id==='productDetailOverlay')closeProductDetails();});$('authOverlay').addEventListener('click',e=>{if(e.target.id==='authOverlay')closeAuth();});
@@ -28,6 +28,7 @@ async function boot(){
  if(session){await loadIdentity();try{await loadCustomerCart(true);}catch(e){console.warn('Cart load',e);}}
  refreshHeaderAddress();
  renderAcctBtn();renderCart();renderCartCount();
+ if(location.pathname.replace(/[/]+$/,'')==='/account'){if(session)showProfile({push:false});else{history.replaceState?.(null,'','/'+location.search);openAuth();}}
  loadCustomerExtras().catch(e=>console.warn('Account extras',e));
  if(authUrlParams.get('error_code')||authUrlParams.get('error_description')){clearAuthUrl();notify(authUrlParams.get('error_code')==='otp_expired'?'This email link is invalid or has expired. Request a new one from Sign in > Forgot password?':'This email link could not be used. Please request a new one.');}
  else if(passwordRecoveryPending&&session)openPasswordRecovery();

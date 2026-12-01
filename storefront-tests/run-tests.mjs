@@ -765,7 +765,7 @@ test("header location: unverified, serviceable, outside, blocked; auto-check whe
   assert.equal($("locSub").textContent, "Tap to check your location", "unverified: no claim about this location");
   $("localityBtn").click();
   await until(() => $("localityBtn").dataset.state === "ok");
-  assert.match($("locSub").textContent, /✓ We deliver to your location/);
+  assert.match($("locSub").textContent, /We deliver to your location/);
   env.gps.mode = "outside";
   $("localityBtn").click();
   await until(() => $("localityBtn").dataset.state === "outside");
@@ -1386,7 +1386,8 @@ test("header: signed out shows Sign in only; signed in shows a profile icon (no 
   assert.equal($("acctBtn").textContent, "Sign in");
   assert.equal($("memberBtn").hidden, true, "no membership icon when signed out");
   const ctx = await boot({ session: { user: { id: USER, email: "test@example.test" } } });
-  await until(() => ctx.$("acctBtn").textContent === "👤");
+  await until(() => ctx.$("acctBtn").getAttribute("aria-label") === "My account");
+  assert.ok(ctx.$("acctBtn").querySelector("svg use[href='#i-user']"), "person icon, no emoji");
   const header = ctx.w.document.querySelector("header").textContent;
   assert.doesNotMatch(header, /Test Customer|test@example.test/, "no name or email in the header");
   assert.equal(ctx.$("acctBtn").getAttribute("aria-label"), "My account");
@@ -1402,16 +1403,19 @@ test("account panel: name, email, phone, saved address and membership from exist
   const { w, $, fake } = await boot({ db, session: { user: { id: USER, email: "test@example.test" } } });
   fake.membership = { status: "active", plan: "weekly", plan_name: "Weekly membership", free_deliveries: 5, used: 1, remaining: 4, period_end: "2026-12-07T00:00:00Z" };
   await w.loadCustomerExtras();
-  await until(() => $("acctBtn").textContent === "👤");
+  await until(() => $("acctBtn").getAttribute("aria-label") === "My account");
   $("acctBtn").click();
-  await until(() => /BHEL/.test($("authBody").textContent));
-  const text = $("authBody").textContent;
+  await until(() => /BHEL/.test($("profileView").textContent));
+  assert.equal($("profileView").hidden, false, "the account opens as a full page");
+  assert.equal($("homeView").hidden, true);
+  assert.equal(w.location.pathname, "/account");
+  const text = $("profileView").textContent;
   assert.match(text, /Test Customer/);
   assert.match(text, /test@example.test/);
   assert.match(text, /9000000002/);
-  assert.match(text, /Home: 1-2-3 Test Street, BHEL, Hyderabad/);
+  assert.match(text, /Home.*1-2-3 Test Street, BHEL, Hyderabad/s);
   assert.match(text, /Weekly membership · 4 of 5 free deliveries left/);
-  for (const action of ["My orders", "Membership", "My bargains", "Update profile name", "Sign out"]) assert.ok(text.includes(action), action);
+  for (const action of ["My orders", "Membership", "My bargains", "Edit profile", "Customer support", "Change password", "Saved addresses", "Sign out"]) assert.ok(text.includes(action), action);
   assert.match($("memberBtn").className, /is-member/, "active members get a dot on the membership icon");
 });
 
@@ -1432,8 +1436,8 @@ test("free offer: nothing added automatically; a compact invitation below the ba
   const { w, $ } = await offerCheckout();
   w.closeCheckout(); w.openCart();
   const text = $("cartFoot").textContent;
-  assert.doesNotMatch($("cartItems").textContent, /Want something FREE/, "not buried in the scrolling item list");
-  assert.ok(text.includes("🎁 Want something FREE? Add a complimentary item with online payment!"), text);
+  assert.doesNotMatch($("cartItems").textContent, /Add one free item to this order/, "not buried in the scrolling item list");
+  assert.ok(text.includes("Add one free item to this order when you pay online."), text);
   assert.doesNotMatch(text, /Free lemons/, "offers stay collapsed; nothing is in the basket");
   assert.equal(w.eval("cartFreeOfferId"), null);
   w.toggleFreeOfferList();
@@ -1445,11 +1449,11 @@ test("free offer: the customer adds one, can remove it or replace it; the choice
   w.closeCheckout(); w.openCart(); w.toggleFreeOfferList();
   await w.chooseFreeOffer(OFFER_ID);
   assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ p_offer_id: OFFER_ID }));
-  assert.match($("cartFoot").textContent, /🎁 Free lemons.*FREE · online payment only.*Change.*Remove/s);
+  assert.match($("cartFoot").textContent, /Free lemons.*FREE · online payment only.*Change.*Remove/s);
   await w.removeFreeOffer();
   assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ p_offer_id: null }));
   assert.equal(w.eval("cartFreeOfferId"), null);
-  assert.match($("cartFoot").textContent, /Want something FREE/);
+  assert.match($("cartFoot").textContent, /Add one free item to this order/);
 });
 
 test("free offer: COD disappears while a free item is chosen and comes back when it is removed", async () => {
@@ -1468,10 +1472,10 @@ test("free offer: COD disappears while a free item is chosen and comes back when
 test("free offer: hidden when no offer is enabled or online payment is unavailable; never sends a price", async () => {
   let ctx = await offerCheckout({ enabled: false });
   ctx.w.closeCheckout(); ctx.w.openCart();
-  assert.doesNotMatch(ctx.$("cartFoot").textContent, /Want something FREE/);
+  assert.doesNotMatch(ctx.$("cartFoot").textContent, /Add one free item to this order/);
   ctx = await offerCheckout({ online: false });
   ctx.w.closeCheckout(); ctx.w.openCart();
-  assert.doesNotMatch(ctx.$("cartFoot").textContent, /Want something FREE/, "no offer when it cannot be paid online");
+  assert.doesNotMatch(ctx.$("cartFoot").textContent, /Add one free item to this order/, "no offer when it cannot be paid online");
   const all = JSON.stringify(ctx.calls);
   assert.equal(/price/.test(all), false);
 });
@@ -1794,7 +1798,7 @@ test("email and password sign-in is unchanged by phone OTP", async () => {
 
 // ---------------- Page structure (public/js split) ----------------
 test("index.html loads rules, store, admin and app scripts in order and has no inline app code", () => {
-  assert.deepEqual(scriptOrder, ["rules.js", "store.js", "admin.js", "extras.js", "admin-extra.js", "app.js"]);
+  assert.deepEqual(scriptOrder, ["rules.js", "store.js", "admin.js", "extras.js", "admin-extra.js", "ui.js", "app.js"]);
   const inline = [...rawHtml.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1].trim());
   assert.deepEqual(inline, ["import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'; window.createClient = createClient;"]);
   assert.ok(rawHtml.indexOf('src="/env-config.js"') < rawHtml.indexOf("esm.sh"), "environment config loads first");
@@ -2005,8 +2009,11 @@ test("free gift: ₹0 line previewed when the basket qualifies; never added to t
 test("membership: plans shown with 'Coming soon' while disabled; active member sees free deliveries left", async () => {
   const { w, $, fake } = await boot({ session: { user: { id: USER } }, db: withPromos({ plans: PLANS }) });
   await until(() => !$("membershipTeaser").hidden);
-  assert.match($("membershipTeaser").textContent, /Weekly membership.*₹59.*5 free deliveries.*Monthly membership.*₹159.*20 free deliveries/s);
-  assert.equal($("membershipTeaser").querySelectorAll("button[disabled]").length, 2);
+  assert.match($("membershipTeaser").textContent, /from ₹59/);
+  w.openMembership();
+  assert.match($("membershipBody").textContent, /Weekly membership.*₹59.*5 free deliveries.*Monthly membership.*₹159.*20 free deliveries/s);
+  assert.equal($("membershipBody").querySelectorAll("button[disabled]").length, 2);
+  w.closeMembership();
   fake.membership = { status: "active", plan: "weekly", plan_name: "Weekly membership", free_deliveries: 5, used: 2, remaining: 3, period_end: "2026-12-07T00:00:00Z" };
   await w.loadCustomerExtras();
   w.openMembership();
@@ -2018,7 +2025,9 @@ test("membership: an active member is not offered Join; their plan is marked as 
   const enabled = PLANS.map((p) => ({ ...p, is_enabled: true, razorpay_plan_id: 'plan_test_' + p.code }));
   const { w, $, fake } = await boot({ session: { user: { id: USER } }, db: withPromos({ plans: enabled }) });
   await until(() => !$("membershipTeaser").hidden);
-  assert.equal($("membershipTeaser").querySelectorAll("button.primary-btn").length, 2, "non-members can join either plan");
+  w.openMembership();
+  assert.equal($("membershipBody").querySelectorAll("button.primary-btn").length, 2, "non-members can join either plan");
+  w.closeMembership();
   fake.membership = { status: "active", plan: "weekly", plan_name: "Weekly membership", free_deliveries: 5, used: 0, remaining: 5, period_end: "2026-12-07T00:00:00Z" };
   await w.loadCustomerExtras();
   w.openMembership();
@@ -2126,7 +2135,7 @@ test("cards: 3D stage, delivery badges, low-stock count and bargain badge come f
   const { $ } = await boot({ shared: fake });
   await until(() => cardOf($, "Tomato"));
   const tom = cardOf($, "Tomato");
-  assert.ok(tom.querySelector(".product-stage img, .product-stage .icon"), "photo sits on the 3D stage");
+  assert.ok(tom.querySelector(".card-media img, .card-media .mono"), "photo (or monogram) in the card media area");
   assert.equal(tom.querySelector(".badge-instant"), null, "instant switched off for tomato");
   assert.ok(tom.querySelector(".badge-nextday"), "next day still shown");
   assert.match(tom.querySelector(".badge-low").textContent, /Only 3 kg left|Only 3 left/);
@@ -2145,7 +2154,7 @@ test("cards: a tracked size with nothing left is out of stock; an older database
   old.stockError = "function public.catalogue_stock() does not exist";
   const b = await boot({ shared: old });
   await until(() => cardOf(b.$, "Tomato"));
-  assert.equal(cardOf(b.$, "Tomato").querySelector(".add-btn").textContent, "View product");
+  assert.equal(cardOf(b.$, "Tomato").querySelector(".add-btn").textContent, "Choose size");
   assert.ok(cardOf(b.$, "Tomato").querySelector(".badge-instant"), "defaults: both delivery modes");
 });
 
@@ -2162,22 +2171,107 @@ test("bargain: global switch off hides the bargain option everywhere", async () 
 test("Milk and Meat are 'Coming soon' only: own page, no products, nothing to order", async () => {
   const { w, $ } = await boot();
   await until(() => cardOf($, "Tomato"));
-  const chips = [...$("categories").querySelectorAll(".chip")].map((c) => c.textContent);
+  const chips = [...$("categories").querySelectorAll(".cat-tile")].map((c) => c.textContent);
   assert.ok(chips.some((t) => /Milk.*Coming soon/.test(t)) && chips.some((t) => /Meat.*Coming soon/.test(t)));
+  assert.ok($("categories").querySelector('[data-cat="milk"] svg use[href="#i-milk"]'), "illustrated tile, no emoji");
   w.setCategory("milk");
   assert.equal(w.location.pathname, "/milk");
   assert.match(w.document.title, /Milk — coming soon/);
-  assert.equal($("productGrid").querySelectorAll(".card").length, 0);
-  assert.match($("productGrid").textContent, /cannot be ordered yet/);
+  assert.equal($("categoryView").hidden, false, "Milk has its own page");
+  assert.equal($("categoryView").querySelectorAll(".card").length, 0, "nothing to order");
+  assert.match($("categoryView").textContent, /cannot be ordered yet/);
   w.setCategory("all");
   assert.equal(w.location.pathname, "/");
+  assert.equal($("categoryView").hidden, true);
+  assert.equal($("homeView").hidden, false);
 });
 
 test("category pages: /vegetables opens the vegetables category", async () => {
   const { $, w } = await boot({ url: "http://localhost/vegetables" });
-  await until(() => cardOf($, "Tomato"));
-  assert.equal($("categories").querySelector(".chip.active")?.dataset.cat, "veg");
+  await until(() => $("categoryGrid")?.querySelectorAll(".card").length === 4);
+  assert.equal($("categoryView").hidden, false);
+  assert.equal($("homeView").hidden, true);
+  assert.equal($("categories").querySelector(".cat-tile.active")?.dataset.cat, "veg");
+  assert.match($("catPageTitle").textContent, /Fresh vegetables/);
+  assert.match($("catCount").textContent, /4 products/);
   assert.match(w.document.title, /Fresh vegetables/);
+});
+
+// ---------------- Dec 2026 redesign: category page tools, quick add, profile edit, order tracking, no emoji ----------
+const catCards = ($) => [...$("categoryGrid").querySelectorAll(".card .name")].map((n) => n.textContent);
+test("category page: search within the category, sort by price and name, in-stock filter", async () => {
+  const { $, w } = await boot();
+  await until(() => cardOf($, "Tomato"));
+  $("categories").querySelector('[data-cat="veg"]').click();
+  await until(() => $("categoryGrid")?.querySelectorAll(".card").length === 4);
+  assert.equal(w.location.pathname, "/vegetables");
+  const search = $("catSearch"); search.value = "spin"; search.dispatchEvent(new w.Event("input"));
+  assert.deepEqual(catCards($), ["Spinach"]);
+  search.value = ""; search.dispatchEvent(new w.Event("input"));
+  const sort = $("catSort"); sort.value = "name"; sort.dispatchEvent(new w.Event("change"));
+  assert.deepEqual(catCards($), ["Brinjal", "Capsicum", "Spinach", "Tomato"]);
+  sort.value = "price-asc"; sort.dispatchEvent(new w.Event("change"));
+  const prices = [...$("categoryGrid").querySelectorAll(".card .price")].map((x) => Number(x.textContent.replace(/[^\d.]/g, "")));
+  assert.deepEqual(prices, [...prices].sort((a, b) => a - b), "ascending by price");
+  $("fInStock").click();
+  assert.equal($("fInStock").getAttribute("aria-pressed"), "true");
+  assert.ok(catCards($).length >= 1);
+  w.history.back();
+});
+
+test("quick add: a single-size product adds from the card, shows a toast and a stepper; multi-size opens the product", async () => {
+  const { $, w, fake } = await boot();
+  await until(() => cardOf($, "Spinach"));
+  const add = cardOf($, "Spinach").querySelector(".add-btn");
+  assert.match(add.textContent, /Add/);
+  add.click();
+  await until(() => cardOf($, "Spinach").querySelector(".card-stepper"));
+  await until(() => /Added Spinach · 1 bunch/.test($("toastHost").textContent));
+  assert.equal($("cartCount").textContent, "1");
+  assert.equal($("productDetailOverlay").classList.contains("open"), false, "quick add does not open the product page");
+  cardOf($, "Tomato").querySelector(".add-btn").click();
+  assert.ok($("productDetailOverlay").classList.contains("open"), "multi-size products open the product page to choose a size");
+  assert.match($("productDetailBody").textContent, /Choose size/);
+});
+
+test("profile page: edit name and phone through the same profiles update; invalid phone refused", async () => {
+  const { w, $, fake } = await boot({ session: { user: { id: USER, email: "test@example.test" } } });
+  await until(() => $("acctBtn").getAttribute("aria-label") === "My account");
+  w.showProfile();
+  await until(() => $("profileName"));
+  w.toggleProfileEdit();
+  $("peName").value = "New Name"; $("pePhone").value = "12345";
+  await w.saveProfileEdit({ preventDefault() {} });
+  assert.match($("peMsg").textContent, /valid 10-digit/);
+  $("pePhone").value = "9876543210";
+  await w.saveProfileEdit({ preventDefault() {} });
+  const upd = fake.log.filter((l) => l.table === "profiles" && l.op === "update").at(-1);
+  assert.ok(upd, "profiles updated");
+  assert.equal(upd.payload.full_name, "New Name");
+  assert.equal(upd.payload.phone, "9876543210");
+  assert.equal(fake.log.filter((l) => l.table === "profiles" && l.op === "update").length, 1, "the invalid phone was never saved");
+});
+
+test("order tracking: My orders shows the progress steps for each order", async () => {
+  const db = fixtures();
+  db.orders = [{ id: uid(970), order_number: "TM-TRACK-1", user_id: USER, status: "packed", payment_method: "cod", payment_status: "pending", subtotal_paise: 4000, delivery_fee_paise: 0, discount_paise: 0, total_paise: 4000, placed_at: "2026-11-30T05:00:00Z", delivery_date: "2026-12-01", delivery_type: "advance" }];
+  db.order_items = [{ order_id: uid(970), product_name: "Tomato", variant_name: "1 kg", quantity: 1, line_total_paise: 4000 }];
+  const { w, $ } = await boot({ db, session: { user: { id: USER } } });
+  await w.openOrders();
+  await until(() => $("ordersBody").querySelector(".track"));
+  const now = $("ordersBody").querySelector('.track [aria-current="step"]');
+  assert.match(now.textContent, /Packed/);
+  assert.equal($("ordersBody").querySelectorAll(".track li.done").length, 2, "placed and confirmed are done");
+});
+
+test("customer pages use SVG icons only (no emoji) and the old 3D 'Today's harvest' hero is gone", async () => {
+  const { w, $ } = await boot({ session: { user: { id: USER } } });
+  await until(() => cardOf($, "Tomato"));
+  w.openProductDetails(TOMATO); w.openCart();
+  const text = [...w.document.querySelectorAll("header, main, footer, #bottomNav, #cartOverlay, #productDetailOverlay, #toastHost, #waFloat")].map((e) => e.textContent).join(" ");
+  assert.deepEqual(text.match(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu) || [], [], "no emoji characters in the customer pages");
+  assert.doesNotMatch(rawHtml, /Today’s harvest|tm3d-stage|hero3d\.js|Why shop here/);
+  assert.equal(w.document.querySelector(".hero"), null);
 });
 
 test("checkout: a basket item without instant delivery blocks only the instant option, with the reason", async () => {

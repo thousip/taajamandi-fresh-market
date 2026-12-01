@@ -593,6 +593,8 @@ test("rider: decline needs a reason and only before accepting; history lists own
 });
 
 test("cart quantity limit: new lines over 50 refused; an old oversized line blocks checkout until fixed", async () => {
+  // Pin the clock (like the other booking tests) so the 1 Dec advance date stays in the future whatever today is.
+  await db.exec(`select set_config('test.now', '2026-11-18 10:00+05:30', false)`);
   await db.exec(`insert into public.carts(user_id) values ('${U.cust}') on conflict do nothing;`);
   const cart = await one(`select id from public.carts where user_id=$1`, [U.cust]);
   await db.query(`delete from public.cart_items where cart_id=$1`, [cart.id]);

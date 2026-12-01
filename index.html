@@ -4,14 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="Fresh vegetables, fruits, leafy greens and herbs delivered in Hyderabad. Instant and next-day delivery.">
-<meta name="theme-color" content="#590907">
+<meta name="theme-color" content="#1F3D2B">
 <title>TaajaMandi — fresh vegetables &amp; fruits, Hyderabad</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 :root{
   --brand:#1B6B3C;--brand-dark:#123F24;--brand-soft:#E3F1E7;
@@ -169,121 +169,6 @@ main{max-width:1080px;margin:0 auto;padding:0 1.1rem}
 .bargain-btn{width:100%;padding:.75rem;border:1px solid var(--brand);border-radius:10px;color:var(--brand-dark);font-weight:700;margin-top:.55rem}
 @media(max-width:420px){.detail-grid{grid-template-columns:1fr}.detail-actions{grid-template-columns:1fr}}
 </style>
-<!-- 28 Nov 2026 redesign: Sage, Cream & Burgundy 3D theme layered over the base styles above. -->
-<link rel="stylesheet" href="/css/storefront-3d.css">
-</head>
-<body>
-<div class="topbar">TaajaMandi • Fresh produce from our store • Hyderabad</div>
-<header class="site-header">
-  <div class="brand">🌿 TaajaMandi</div>
-  <button class="locality" id="localityBtn" type="button" data-state="idle" aria-live="polite" aria-label="Delivery location: check whether we deliver to you">
-    <svg class="pin" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>
-    <span class="loc-text"><span class="loc-title" id="locTitle">Serviceable at Hyderabad</span><span class="loc-sub" id="locSub">Tap to check your location</span></span>
-  </button>
-  <div class="search"><input id="searchInput" placeholder="Search tomato, mango, curry leaves…"></div>
-  <button class="acct-btn" id="acctBtn" type="button">Sign in</button>
-  <button class="cart-btn" id="memberBtn" type="button" aria-label="Membership" title="Membership" hidden>👑</button>
-  <button class="acct-btn" id="adminBtn" style="display:none" onclick="openAdmin()">Admin</button>
-  <button class="acct-btn" id="deliveryBtn" style="display:none" onclick="openDeliveries()">Deliveries</button>
-  <button class="cart-btn" id="cartBtn">🧺<span class="cart-count" id="cartCount">0</span></button>
-</header>
-<main>
- <section class="promo-banners" id="promoBanners" aria-label="Highlights"><div class="banner-track" id="bannerTrack"><div class="banner-slide banner-fallback" role="group" aria-label="TaajaMandi"><div class="banner-text"><strong>Fresh from the mandi to your door</strong><span>Vegetables picked this morning and fruit in season, priced per kilo.</span></div></div></div></section>
- <section class="hero">
-   <div id="tm3d-stage" aria-hidden="true"></div>
-   <div class="produce-row" aria-hidden="true">
-     <span style="background:#C0392B"></span><span style="background:#E8A33D"></span>
-     <span style="background:#1B6B3C;width:20px;height:20px"></span><span style="background:#8E44AD"></span>
-     <span style="background:#F4D03F"></span><span style="background:#27AE60;width:10px;height:10px"></span>
-   </div>
-   <h1>Today’s harvest, at your door by evening.</h1>
-   <p>Vegetables picked this morning and fruit in season, from ten Hyderabad neighbourhoods — priced per kilo, no surprises at checkout.</p>
-   <button class="cta" id="browseBtn">Browse the mandi ↓</button>
- </section>
- <section class="deals" id="dealsSection" hidden></section>
- <section class="categories" id="categories">
-   <button class="chip active" data-cat="all">All</button>
-   <button class="chip" data-cat="veg">Vegetables</button>
-   <button class="chip" data-cat="leafy">Leafy greens</button>
-   <button class="chip" data-cat="fruit">Fruits</button>
-   <button class="chip" data-cat="exotic">Exotic</button>
-   <button class="chip" data-cat="herb">Herbs &amp; more</button>
- </section>
- <section class="recent" id="recentSection" hidden></section>
- <section class="catalogue" id="catalogue">
-   <div class="section-head"><h2>Fresh today</h2><span id="resultCount" class="muted"></span></div>
-   <div class="grid" id="productGrid" aria-busy="true"><div class="empty" id="catalogueLoading" role="status" style="grid-column:1/-1">Loading fresh produce…</div></div>
- </section>
- <section class="membership-teaser" id="membershipTeaser" hidden></section>
- <section class="why">
-   <h2>Why shop here</h2>
-   <div class="why-grid">
-     <div class="why-item"><strong>Picked this morning</strong><p>Produce leaves the farm before sunrise and reaches you the same evening.</p></div>
-     <div class="why-item"><strong>Priced per kilo, upfront</strong><p>The price you see at the stall is the price at checkout — no last-minute add-ons.</p></div>
-     <div class="why-item"><strong>No plastic crates</strong><p>Delivered in reusable cloth bags; return them with your next order.</p></div>
-   </div>
- </section>
-</main>
-<footer class="site-footer">
-  <strong>Delivery areas</strong>
-  <div class="zones" id="zoneList"></div>
-  <nav class="policy-links" aria-label="Policies"><a href="/terms.html">Terms &amp; Conditions</a> · <a href="/privacy.html">Privacy Policy</a> · <a href="/refunds.html">Refund &amp; Cancellation</a> · <a href="/shipping.html">Shipping &amp; Delivery</a> · <a href="/contact.html">Contact us</a></nav><p class="muted"><a href="/staff.html" rel="nofollow">Staff sign-in (packing &amp; delivery)</a></p><p class="muted">Product availability, pricing and delivery coverage are managed by TaajaMandi. Please confirm the delivery area at checkout.</p>
-</footer>
-
-<div class="overlay" id="cartOverlay">
-  <div class="drawer" role="dialog" aria-label="Cart">
-    <div class="drawer-head"><h2 style="margin:0">Your basket</h2><button class="icon-btn" id="closeCart">✕</button></div>
-    <div class="drawer-body" id="cartItems"></div>
-    <div class="drawer-foot" id="cartFoot"></div>
-  </div>
-</div>
-<div class="overlay" id="checkoutOverlay">
-  <div class="drawer" role="dialog" aria-label="Checkout">
-    <div class="drawer-head"><h2 style="margin:0">Checkout</h2><button class="icon-btn" id="closeCheckout">✕</button></div>
-    <div class="drawer-body" id="checkoutBody"></div>
-  </div>
-</div>
-<div class="overlay" id="confirmOverlay">
-  <div class="drawer" role="dialog" aria-label="Order placed">
-    <div class="drawer-body" id="confirmBody"></div>
-  </div>
-</div>
-<div class="modal-overlay" id="weightOverlay">
-  <div class="modal" role="dialog" aria-label="Choose weight" id="weightModal"><div id="weightBody"></div></div>
-</div>
-<div class="modal-overlay" id="productDetailOverlay">
-  <div class="modal" role="dialog" aria-label="Product details" style="max-width:520px;width:min(520px,100%);max-height:90vh;overflow:auto"><div id="productDetailBody"></div></div>
-</div>
-<div class="sheet-overlay" id="bargainOverlay" aria-hidden="true">
-  <div class="sheet" role="dialog" aria-modal="true" aria-label="Bargain for a bulk price" id="bargainSheet"><div id="bargainBody"></div></div>
-</div>
-<div class="modal-overlay" id="authOverlay">
-  <div class="modal" role="dialog" aria-label="Sign in" id="authModal"><div id="authBody"></div></div>
-</div>
-
-
-<div class="overlay" id="adminOverlay">
- <div class="drawer admin-drawer" role="dialog" aria-label="TaajaMandi admin">
-  <div class="drawer-head"><div><h2 style="margin:0">TaajaMandi Admin</h2><div class="muted" id="adminIdentity"></div></div><button class="icon-btn" onclick="closeAdmin()">✕</button></div>
-  <div class="admin-nav" id="adminNav"></div>
-  <div class="drawer-body" id="adminBody"><div class="empty">Loading admin…</div></div>
- </div>
-</div>
-<div class="overlay" id="membershipOverlay">
- <div class="drawer" role="dialog" aria-label="Membership"><div class="drawer-head"><h2 style="margin:0">Membership</h2><button class="icon-btn" aria-label="Close" onclick="closeMembership()">✕</button></div><div class="drawer-body" id="membershipBody"></div></div>
-</div>
-<div class="overlay" id="supportOverlay">
- <div class="drawer" role="dialog" aria-label="Help and support"><div class="drawer-head"><h2 style="margin:0">Help &amp; support</h2><button class="icon-btn" aria-label="Close" onclick="closeSupport()">✕</button></div><div class="drawer-body" id="supportBody"></div></div>
-</div>
-<div class="overlay" id="ordersOverlay">
- <div class="drawer" role="dialog" aria-label="My orders"><div class="drawer-head"><h2 style="margin:0">My orders</h2><button class="icon-btn" onclick="closeOrders()">✕</button></div><div class="drawer-body" id="ordersBody"></div></div>
-</div>
-<div class="overlay" id="bargainsOverlay">
- <div class="drawer" role="dialog" aria-label="My bargains"><div class="drawer-head"><h2 style="margin:0">My bargains</h2><button class="icon-btn" aria-label="Close" onclick="closeMyBargains()">✕</button></div><div class="drawer-body" id="bargainsBody"></div></div>
-</div>
-<div class="overlay" id="deliveryOverlay">
- <div class="drawer" role="dialog" aria-label="My deliveries"><div class="drawer-head"><h2 style="margin:0">My deliveries</h2><button class="icon-btn" onclick="closeDeliveries()">✕</button></div><div class="drawer-body" id="deliveryBody"></div></div>
-</div>
 <style>
 .product-photo{width:100%;height:118px;object-fit:cover;border-radius:12px;background:var(--brand-soft)}
 .admin-drawer{max-width:980px}
@@ -372,6 +257,152 @@ main{max-width:1080px;margin:0 auto;padding:0 1.1rem}
 .wa-float{position:fixed;right:16px;bottom:16px;z-index:50;background:#25D366;color:#fff;border-radius:999px;padding:10px 16px;font-weight:600;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.2)}
 @media (max-width:480px){.banner-slide{aspect-ratio:2/1}.wa-float{bottom:12px;right:12px}}
 </style>
+<!-- Dec 2026 redesign: TaajaMandi design system (forest, cream, lime) layered over the base styles above. -->
+<link rel="stylesheet" href="/css/storefront.css">
+</head>
+<body>
+<svg class="icon-sprite" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden">
+ <defs>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><path d="m20.5 20.5-4.2-4.2"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/></symbol>
+  <symbol id="i-bag" viewBox="0 0 24 24"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 9.5 9-7 9 7V20a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M9 22V12h6v10"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></symbol>
+  <symbol id="i-scale" viewBox="0 0 24 24"><path d="m16 16 3-8 3 8c-.9.6-1.9 1-3 1s-2.1-.4-3-1Z"/><path d="m2 16 3-8 3 8c-.9.6-1.9 1-3 1s-2.1-.4-3-1Z"/><path d="M7 21h10M12 3v18M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></symbol>
+  <symbol id="i-award" viewBox="0 0 24 24"><circle cx="12" cy="8" r="6"/><path d="M15.5 12.9 17 22l-5-3-5 3 1.5-9.1"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.2 6.8a1 1 0 0 0-4-4L3.8 16.2a2 2 0 0 0-.5.8l-1.3 4.4a.5.5 0 0 0 .6.6l4.4-1.3a2 2 0 0 0 .8-.5Z"/></symbol>
+  <symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-truck" viewBox="0 0 24 24"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.7a1 1 0 0 0-.2-.6l-3.5-4.3A1 1 0 0 0 17.5 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></symbol>
+  <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.5 19 2c1 2 2 4.2 2 8 0 5.5-4.8 10-10 10Z"/><path d="M2 21c0-3 1.9-5.4 5.1-6C9.5 14.5 12 13 13 12"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/></symbol>
+  <symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol>
+  <symbol id="i-percent" viewBox="0 0 24 24"><path d="M19 5 5 19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></symbol>
+  <symbol id="i-milk" viewBox="0 0 48 48"><path d="M18 5h12v6l4 7v22a3 3 0 0 1-3 3H17a3 3 0 0 1-3-3V18l4-7Z"/><path d="M14 26h20"/><path d="M18 11h12"/></symbol>
+  <symbol id="i-meat" viewBox="0 0 48 48"><path d="M30.8 31.3a15.7 12 135 1 1 12.4-12.4 8.6 6.9 135 0 0-12.4 12.4Z"/><path d="m16.6 25.4-5.2 5.2a5 5 0 1 0-3.3 9.3 5 5 0 1 0 9.3-3.3l5.2-5.2"/></symbol>
+ </defs>
+</svg>
+<a class="skip-link" href="#main">Skip to products</a>
+<header class="site-header" id="siteHeader">
+ <div class="header-row">
+  <a class="brand" href="/" id="brandLink" aria-label="TaajaMandi home"><svg class="brand-mark" aria-hidden="true"><use href="#i-leaf"/></svg><span class="brand-word">Taaja<span>Mandi</span></span></a>
+  <button class="locality" id="localityBtn" type="button" data-state="idle" aria-live="polite" aria-label="Delivery location: check whether we deliver to you">
+    <svg class="pin" aria-hidden="true" focusable="false"><use href="#i-pin"/></svg>
+    <span class="loc-text"><span class="loc-title" id="locTitle">Serviceable at Hyderabad</span><span class="loc-sub" id="locSub">Tap to check your location</span></span>
+  </button>
+  <nav class="header-nav" aria-label="Shop">
+   <button type="button" data-nav="home">Shop</button>
+   <button type="button" data-nav="offers">Offers</button>
+   <button type="button" data-nav="membership">Membership</button>
+   <button type="button" data-nav="help">Help</button>
+  </nav>
+  <div class="header-actions">
+   <button class="acct-btn staff-btn" id="adminBtn" style="display:none" onclick="openAdmin()">Admin</button>
+   <button class="acct-btn staff-btn" id="deliveryBtn" style="display:none" onclick="openDeliveries()">Deliveries</button>
+   <button class="icon-action" id="memberBtn" type="button" aria-label="Membership" title="Membership" hidden><svg aria-hidden="true"><use href="#i-award"/></svg></button>
+   <button class="acct-btn" id="acctBtn" type="button">Sign in</button>
+   <button class="icon-action cart-btn" id="cartBtn" type="button" aria-label="Basket"><svg aria-hidden="true"><use href="#i-bag"/></svg><span class="cart-count" id="cartCount">0</span></button>
+  </div>
+ </div>
+ <div class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="searchInput" type="search" enterkeyhint="search" autocomplete="off" placeholder="Search vegetables, fruits, herbs…" aria-label="Search products"></div>
+</header>
+<main id="main">
+ <div class="view" id="homeView">
+  <section class="promo-banners" id="promoBanners" aria-label="Highlights"><div class="banner-track" id="bannerTrack"><div class="banner-slide banner-fallback" role="group" aria-label="TaajaMandi"><div class="banner-text"><strong>Fresh from the mandi to your door</strong><span>Vegetables picked this morning and fruit in season, priced per kilo.</span></div></div></div></section>
+  <section class="cat-section" aria-labelledby="catTitle">
+   <div class="section-head"><h2 id="catTitle">Shop by category</h2></div>
+   <div class="categories" id="categories" role="list"></div>
+  </section>
+  <section class="deals" id="dealsSection" hidden></section>
+  <section class="recent" id="recentSection" hidden></section>
+  <section class="catalogue" id="catalogue">
+   <div class="section-head"><h2 id="catalogueTitle">All fresh produce</h2><span id="resultCount" class="muted"></span></div>
+   <div class="grid" id="productGrid" aria-busy="true"><div class="empty" id="catalogueLoading" role="status" style="grid-column:1/-1">Loading fresh produce…</div></div>
+  </section>
+  <section class="membership-teaser" id="membershipTeaser" hidden></section>
+ </div>
+ <section class="view" id="categoryView" hidden aria-live="polite"></section>
+ <section class="view" id="profileView" hidden></section>
+</main>
+<footer class="site-footer">
+  <div class="footer-brand"><span class="brand-word">Taaja<span>Mandi</span></span><p class="muted">Fresh vegetables, fruits, leafy greens and herbs, delivered in Hyderabad.</p></div>
+  <div class="footer-areas"><strong>Delivery areas</strong><div class="zones" id="zoneList"></div></div>
+  <nav class="policy-links" aria-label="Policies"><a href="/terms.html">Terms &amp; Conditions</a> · <a href="/privacy.html">Privacy Policy</a> · <a href="/refunds.html">Refund &amp; Cancellation</a> · <a href="/shipping.html">Shipping &amp; Delivery</a> · <a href="/contact.html">Contact us</a></nav><p class="muted"><a href="/staff.html" rel="nofollow">Staff sign-in (packing &amp; delivery)</a></p><p class="muted">Product availability, pricing and delivery coverage are managed by TaajaMandi. Please confirm the delivery area at checkout.</p>
+</footer>
+<nav class="bottom-nav" id="bottomNav" aria-label="Main">
+ <button type="button" data-nav="home" aria-current="page"><svg aria-hidden="true"><use href="#i-home"/></svg><span>Home</span></button>
+ <button type="button" data-nav="categories"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>Categories</span></button>
+ <button type="button" data-nav="basket"><svg aria-hidden="true"><use href="#i-bag"/></svg><span>Basket</span><span class="bn-count" id="bnCount" hidden>0</span></button>
+ <button type="button" data-nav="account"><svg aria-hidden="true"><use href="#i-user"/></svg><span>Account</span></button>
+</nav>
+<div class="toast-host" id="toastHost" aria-live="polite" aria-atomic="true"></div>
+
+<div class="overlay" id="cartOverlay">
+  <div class="drawer" role="dialog" aria-label="Cart">
+    <div class="drawer-head"><h2 style="margin:0">Your basket</h2><button class="icon-btn" id="closeCart" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="drawer-body" id="cartItems"></div>
+    <div class="drawer-foot" id="cartFoot"></div>
+  </div>
+</div>
+<div class="overlay" id="checkoutOverlay">
+  <div class="drawer" role="dialog" aria-label="Checkout">
+    <div class="drawer-head"><h2 style="margin:0">Checkout</h2><button class="icon-btn" id="closeCheckout" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="drawer-body" id="checkoutBody"></div>
+  </div>
+</div>
+<div class="overlay" id="confirmOverlay">
+  <div class="drawer" role="dialog" aria-label="Order placed">
+    <div class="drawer-body" id="confirmBody"></div>
+  </div>
+</div>
+<div class="modal-overlay" id="weightOverlay">
+  <div class="modal" role="dialog" aria-label="Choose weight" id="weightModal"><div id="weightBody"></div></div>
+</div>
+<div class="modal-overlay" id="productDetailOverlay">
+  <div class="modal pd-modal" role="dialog" aria-modal="true" aria-labelledby="pdName"><div id="productDetailBody"></div></div>
+</div>
+<div class="sheet-overlay" id="bargainOverlay" aria-hidden="true">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Bargain for a bulk price" id="bargainSheet"><div id="bargainBody"></div></div>
+</div>
+<div class="modal-overlay" id="authOverlay">
+  <div class="modal" role="dialog" aria-label="Sign in" id="authModal"><div id="authBody"></div></div>
+</div>
+
+
+<div class="overlay" id="adminOverlay">
+ <div class="drawer admin-drawer" role="dialog" aria-label="TaajaMandi admin">
+  <div class="drawer-head"><div><h2 style="margin:0">TaajaMandi Admin</h2><div class="muted" id="adminIdentity"></div></div><button class="icon-btn" onclick="closeAdmin()" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="admin-nav" id="adminNav"></div>
+  <div class="drawer-body" id="adminBody"><div class="empty">Loading admin…</div></div>
+ </div>
+</div>
+<div class="overlay" id="membershipOverlay">
+ <div class="drawer" role="dialog" aria-label="Membership"><div class="drawer-head"><h2 style="margin:0">Membership</h2><button class="icon-btn" aria-label="Close" onclick="closeMembership()"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div><div class="drawer-body" id="membershipBody"></div></div>
+</div>
+<div class="overlay" id="supportOverlay">
+ <div class="drawer" role="dialog" aria-label="Help and support"><div class="drawer-head"><h2 style="margin:0">Help &amp; support</h2><button class="icon-btn" aria-label="Close" onclick="closeSupport()"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div><div class="drawer-body" id="supportBody"></div></div>
+</div>
+<div class="overlay" id="ordersOverlay">
+ <div class="drawer" role="dialog" aria-label="My orders"><div class="drawer-head"><h2 style="margin:0">My orders</h2><button class="icon-btn" onclick="closeOrders()" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div><div class="drawer-body" id="ordersBody"></div></div>
+</div>
+<div class="overlay" id="bargainsOverlay">
+ <div class="drawer" role="dialog" aria-label="My bargains"><div class="drawer-head"><h2 style="margin:0">My bargains</h2><button class="icon-btn" aria-label="Close" onclick="closeMyBargains()"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div><div class="drawer-body" id="bargainsBody"></div></div>
+</div>
+<div class="overlay" id="deliveryOverlay">
+ <div class="drawer" role="dialog" aria-label="My deliveries"><div class="drawer-head"><h2 style="margin:0">My deliveries</h2><button class="icon-btn" onclick="closeDeliveries()" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div><div class="drawer-body" id="deliveryBody"></div></div>
+</div>
 <script src="/env-config.js"></script>
 <!-- Storefront code lives in public/js as plain scripts that run in this order once the page is parsed:
      rules.js (pure rules) -> store.js (environment guard, Supabase client, customer pages) -> admin.js -> app.js (start-up). -->
@@ -381,8 +412,7 @@ main{max-width:1080px;margin:0 auto;padding:0 1.1rem}
 <script defer src="/js/admin.js"></script>
 <script defer src="/js/extras.js"></script>
 <script defer src="/js/admin-extra.js"></script>
+<script defer src="/js/ui.js"></script>
 <script defer src="/js/app.js"></script>
-<!-- Decorative 3D hero (progressive enhancement; skipped for reduced motion / data saver / no WebGL). -->
-<script type="module" src="/js/hero3d.js"></script>
 </body>
 </html>

@@ -127,7 +127,7 @@ function cartLineNote(id) {
 }
 function cartSummaryRows(pr) {
   return `${pr.discount ? `<div class="sum-row"><span>Items at regular price</span><span>${fmt(rupees(pr.regular))}</span></div><div class="sum-row saving"><span>Offer savings</span><span>−${fmt(rupees(pr.discount))}</span></div>` : ''}`
-    + pr.free.map(f => `<div class="sum-row free-line"><span>🎁 Free: ${esc(f.variant.product.name)} · ${esc(f.variant.name)} × ${Number(f.free_quantity)}</span><span>${fmt(0)}</span></div>`).join('')
+    + pr.free.map(f => `<div class="sum-row free-line"><span>${ic('gift')} Free: ${esc(f.variant.product.name)} · ${esc(f.variant.name)} × ${Number(f.free_quantity)}</span><span>${fmt(0)}</span></div>`).join('')
     + (pr.free.length ? '<div class="inline-note">Free items are confirmed by the store when you place the order.</div>' : '');
 }
 
@@ -151,14 +151,15 @@ function renderBanners() {
 // Shown when no banner is enabled: TaajaMandi's own message only (no prices, discounts or offers are invented).
 function bannerFallbackHtml() {
   const beforeLaunch = typeof taajaTodayIndia === 'function' && taajaTodayIndia() < '2026-12-01';
-  return `<div class="banner-track" id="bannerTrack"><div class="banner-slide banner-fallback" role="group" aria-label="TaajaMandi"><div class="banner-text"><strong>Fresh from the mandi to your door</strong><span>${beforeLaunch ? 'Deliveries start on 1 December — book your first basket now.' : 'Vegetables picked this morning and fruit in season, priced per kilo.'}</span><span class="banner-cta" role="button" tabindex="0" onclick="document.getElementById('catalogue')?.scrollIntoView({behavior:'smooth'})">Browse the mandi</span></div></div></div>`;
+  const shots = products.filter(p => p.imageUrl).sort((a, b) => (b.is_featured ? 1 : 0) - (a.is_featured ? 1 : 0)).slice(0, 3);
+  return `<div class="banner-track" id="bannerTrack"><div class="banner-slide banner-fallback" role="group" aria-label="TaajaMandi"><div class="banner-text"><span class="banner-eyebrow">Hyderabad · Delivered fresh</span><strong>Fresh from the mandi to your door</strong><span>${beforeLaunch ? 'Deliveries start on 1 December — book your first basket now.' : 'Vegetables picked this morning and fruit in season, priced per kilo.'}</span><button type="button" class="banner-cta" onclick="document.getElementById('catalogue')?.scrollIntoView({behavior:'smooth'})">Shop fresh produce</button></div>${shots.length ? `<div class="banner-shots" aria-hidden="true">${shots.map((p, i) => `<img class="shot shot-${i + 1}" src="${esc(p.imageUrl)}" alt="" ${i ? 'loading="lazy"' : 'fetchpriority="high"'} width="360" height="360">`).join('')}</div>` : ''}</div></div>`;
 }
 function stopBannerTimer() { if (bannerTimer) { clearInterval(bannerTimer); bannerTimer = null; } }
 function markBannerDot() { document.querySelectorAll('.banner-dots button').forEach((b, i) => b.setAttribute('aria-current', i === bannerIndex ? 'true' : 'false')); }
 function showBanner(i) { const t = $('bannerTrack'); if (!t) return; bannerIndex = i; if (typeof t.scrollTo === 'function') t.scrollTo({ left: i * t.clientWidth, behavior: 'smooth' }); markBannerDot(); }
 function openBanner(i) {
   const b = banners[i]; if (!b) return;
-  if (b.link_type === 'category' && b.link_target) { activeCat = b.link_target; renderCategories(); renderGrid(); $('catalogue')?.scrollIntoView({ behavior: 'smooth' }); }
+  if (b.link_type === 'category' && b.link_target) setCategory(b.link_target);
   else if (b.link_type === 'product' && b.link_target) openProductDetails(b.link_target);
   else if (b.link_type === 'deals') $('dealsSection')?.scrollIntoView({ behavior: 'smooth' });
   else if (b.link_type === 'membership') openMembership();
@@ -170,7 +171,7 @@ function renderDealsSection() {
   const items = [...promo.deals.values()].map(d => ({ d, v: currentVariant(d.variant_id) })).filter(x => x.v && liveDealFor(x.v.id));
   if (!items.length) { box.hidden = true; box.innerHTML = ''; return; }
   box.hidden = false;
-  box.innerHTML = `<div class="section-head"><h2>Today’s offers</h2><span class="muted">Limited quantities · while the offer lasts</span></div><div class="deal-row">${items.map(({ d, v }) => `<button type="button" class="deal-card" onclick="openProductDetails('${esc(v.product.id)}')"><span class="deal-price">${fmt(rupees(d.deal_price_paise))}</span> <s class="muted">${fmt(rupees(v.price_paise))}</s><span class="deal-name">${esc(v.product.name)} · ${esc(v.name)}</span><span class="muted">Up to ${d.max_units_per_order} per order${d.min_order_paise ? ` · min order ${fmt(rupees(d.min_order_paise))}` : ''}${d.eligibility === 'new_customers' ? ' · first order' : d.eligibility === 'members' ? ' · members' : ''}${v.in_stock ? '' : ' · unavailable today'}</span></button>`).join('')}</div>`;
+  box.innerHTML = `<div class="section-head"><h2 id="offersTitle">Today’s offers</h2><span class="muted">Limited quantities · while the offer lasts</span></div><div class="deal-row">${items.map(({ d, v }) => `<button type="button" class="deal-card" onclick="openProductDetails('${esc(v.product.id)}')">${v.product.imageUrl ? `<img class="deal-photo" src="${esc(v.product.imageUrl)}" alt="" loading="lazy" width="120" height="120">` : `<span class="deal-photo mono" aria-hidden="true">${v.product.icon}</span>`}<span class="deal-text"><span class="deal-price">${fmt(rupees(d.deal_price_paise))}</span> <s class="muted">${fmt(rupees(v.price_paise))}</s><span class="deal-name">${esc(v.product.name)} · ${esc(v.name)}</span><span class="muted">Up to ${d.max_units_per_order} per order${d.min_order_paise ? ` · min order ${fmt(rupees(d.min_order_paise))}` : ''}${d.eligibility === 'new_customers' ? ' · first order' : d.eligibility === 'members' ? ' · members' : ''}${v.in_stock ? '' : ' · unavailable today'}</span></span></button>`).join('')}</div>`;
 }
 
 // ------------------------------------------------------------------ membership
@@ -181,7 +182,7 @@ function usableFreeOffers() { return freeOffers.map(o => ({ o, v: currentVariant
 function chosenFreeOffer() { return cartFreeOfferId ? usableFreeOffers().find(x => x.o.id === cartFreeOfferId) || null : null; }
 function freeOfferImage(o, v) {
   const url = o.image_path ? productImageUrl(supabase, o.image_path) : v.product.imageUrl;
-  return url ? `<img src="${esc(url)}" alt="" style="width:38px;height:38px;object-fit:cover;border-radius:50%">` : `<div class="icon">${v.product.icon || '🎁'}</div>`;
+  return url ? `<img class="line-photo" src="${esc(url)}" alt="" width="56" height="56">` : `<span class="line-photo mono" aria-hidden="true">${v.product.icon || 'T'}</span>`;
 }
 function freeOfferSectionHtml() {
   if (!session?.user || !cartEntries().length) return '';
@@ -189,12 +190,12 @@ function freeOfferSectionHtml() {
   if (cartFreeOfferId) {
     const c = chosenFreeOffer();
     if (!c) return `<div class="free-offer"><div class="msg err">The free item you chose is no longer available. <button class="small-btn" type="button" onclick="removeFreeOffer()">Remove</button></div></div>`;
-    return `<div class="free-offer"><div class="cart-line">${freeOfferImage(c.o, c.v)}<div class="info"><div class="n">🎁 ${esc(c.o.title)}</div><div class="p">${esc(c.v.product.name)} · ${esc(c.v.name)} × ${Number(c.o.quantity)} · <b>FREE</b> · online payment only</div></div><button class="small-btn" type="button" onclick="toggleFreeOfferList()">Change</button> <button class="small-btn" type="button" onclick="removeFreeOffer()">Remove</button></div>${freeOfferListOpen ? freeOfferListHtml(usable) : ''}</div>`;
+    return `<div class="free-offer"><div class="cart-line">${freeOfferImage(c.o, c.v)}<div class="info"><div class="n">${ic('gift')} ${esc(c.o.title)}</div><div class="p">${esc(c.v.product.name)} · ${esc(c.v.name)} × ${Number(c.o.quantity)} · <b>FREE</b> · online payment only</div></div><button class="small-btn" type="button" onclick="toggleFreeOfferList()">Change</button> <button class="small-btn" type="button" onclick="removeFreeOffer()">Remove</button></div>${freeOfferListOpen ? freeOfferListHtml(usable) : ''}</div>`;
   }
   if (!usable.length) return '';
   if (onlinePayCache === null) { if (!freeOfferPayCheck) { freeOfferPayCheck = true; onlinePaymentsEnabled().then(() => { freeOfferPayCheck = false; renderCart(); }).catch(() => { freeOfferPayCheck = false; }); } return ''; }
   if (onlinePayCache !== true) return '';
-  return `<div class="free-offer"><div class="free-offer-cta"><span>🎁 Want something FREE? Add a complimentary item with online payment!</span><button class="small-btn" type="button" onclick="toggleFreeOfferList()">${freeOfferListOpen ? 'Hide' : 'Choose free item'}</button></div>${freeOfferListOpen ? freeOfferListHtml(usable) : ''}</div>`;
+  return `<div class="free-offer"><div class="free-offer-cta"><span>${ic('gift')} Add one free item to this order when you pay online.</span><button class="small-btn" type="button" onclick="toggleFreeOfferList()">${freeOfferListOpen ? 'Hide' : 'Choose free item'}</button></div>${freeOfferListOpen ? freeOfferListHtml(usable) : ''}</div>`;
 }
 function freeOfferListHtml(usable) {
   return `<div class="free-offer-list">${usable.map(({ o, v }) => `<div class="cart-line">${freeOfferImage(o, v)}<div class="info"><div class="n">${esc(o.title)}</div><div class="p">${esc(v.product.name)} · ${esc(v.name)} × ${Number(o.quantity)}${o.description ? ' · ' + esc(o.description) : ''}</div></div>${o.id === cartFreeOfferId ? '<span class="badge-status">Added</span>' : `<button class="small-btn" type="button" onclick="chooseFreeOffer('${esc(o.id)}')">Add for FREE</button>`}</div>`).join('')}</div>`;
@@ -226,7 +227,8 @@ function renderMembershipTeaser() {
   const box = $('membershipTeaser'); if (!box) return;
   if (!membership.plans.length) { box.hidden = true; return; }
   box.hidden = false;
-  box.innerHTML = `<div class="section-head"><h2>TaajaMandi membership</h2><button class="small-btn" type="button" onclick="openMembership()">Details</button></div><div class="plan-row">${membership.plans.map(planCard).join('')}</div>`;
+  const from = Math.min(...membership.plans.map(p => Number(p.price_paise) || 0));
+  box.innerHTML = `<div class="member-band"><span class="member-ic">${ic('award')}</span><div><h2>TaajaMandi membership</h2><p>Free deliveries every week or month${from ? `, from ${fmt(rupees(from))}` : ''}. Applied automatically at checkout.</p></div><button class="ghost-btn" type="button" onclick="openMembership()">See plans</button></div>`;
 }
 function openMembership() {
   const hist = (membership.history || []).map(h => `<div class="sum-row"><span>${esc(h.plan_code)} · ${esc(h.status)}</span><span class="muted">${h.current_period_start ? new Date(h.current_period_start).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : new Date(h.created_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</span></div>`).join('');
@@ -269,7 +271,7 @@ function renderSupportButton() {
   a.id = 'waFloat'; a.className = 'wa-float'; a.target = '_blank'; a.rel = 'noopener';
   a.href = `https://wa.me/${supportNumber}?text=${encodeURIComponent('Hello TaajaMandi, I need help with my order.')}`;
   a.setAttribute('aria-label', 'Chat with TaajaMandi support on WhatsApp');
-  a.textContent = '💬 Help';
+  a.innerHTML = `${ic('chat')}<span>Help</span>`;
   document.body.appendChild(a);
 }
 async function openSupport() {
@@ -294,11 +296,10 @@ async function submitSupport(e) {
 
 // ------------------------------------------------------------------ favourites, recently viewed, related, reorder
 function renderFavouriteChip() {
-  const cats = $('categories'); if (!cats) return;
-  let chip = cats.querySelector('[data-cat="fav"]');
-  if (session?.user && !chip) { chip = document.createElement('button'); chip.className = 'chip'; chip.dataset.cat = 'fav'; chip.textContent = '♥ Favourites'; cats.appendChild(chip); }
-  if (!session?.user && chip) { chip.remove(); if (activeCat === 'fav') { activeCat = 'all'; renderGrid(); } }
+  if (!session?.user && activeCat === 'fav') { setCategory('all'); return; }
+  renderCategories();
 }
+const favLabel = (on) => `${ic('heart', on ? 'filled' : '')}<span>${on ? 'Saved' : 'Save'}</span>`;
 async function toggleFavourite(pid) {
   if (!session?.user) { openAuth(); showMsg('authMsg', 'Sign in to save favourites.'); return; }
   const on = favourites.has(pid);
@@ -306,7 +307,8 @@ async function toggleFavourite(pid) {
     : await supabase.from('favourites').insert({ product_id: pid });
   if (error) { notify('Could not update favourites.'); return; }
   on ? favourites.delete(pid) : favourites.add(pid);
-  const b = $('favBtn'); if (b) { b.setAttribute('aria-pressed', String(!on)); b.textContent = !on ? '♥ Saved' : '♡ Save'; }
+  const b = $('favBtn'); if (b) { b.setAttribute('aria-pressed', String(!on)); b.innerHTML = favLabel(!on); }
+  renderCategories();
   if (activeCat === 'fav') renderGrid();
 }
 function readRecent() { try { const v = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 8) : []; } catch (e) { return []; } }
@@ -316,7 +318,11 @@ function renderRecentlyViewed() {
   const list = readRecent().map(currentProduct).filter(Boolean);
   if (!list.length) { box.hidden = true; return; }
   box.hidden = false;
-  box.innerHTML = `<div class="section-head"><h2>Recently viewed</h2></div><div class="chip-row">${list.map(p => `<button type="button" class="chip" onclick="openProductDetails('${esc(p.id)}')">${esc(p.name)}</button>`).join('')}</div>`;
+  box.innerHTML = `<div class="section-head"><h2>Recently viewed</h2></div><div class="mini-row">${list.map(miniCardHtml).join('')}</div>`;
+}
+function miniCardHtml(p) {
+  const v = defaultVariant(p.variants);
+  return `<button type="button" class="mini-card" onclick="openProductDetails('${esc(p.id)}')">${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="" loading="lazy" decoding="async" width="96" height="96">` : `<span class="mono" aria-hidden="true">${p.icon}</span>`}<span class="mini-name">${esc(p.name)}</span>${v ? `<span class="mini-price">${fmt(rupees(v.price_paise))} · ${esc(v.name)}</span>` : ''}</button>`;
 }
 function relatedProducts(p) { return products.filter(x => x.id !== p.id && x.catSlug === p.catSlug && x.variants.some(v => v.in_stock)).slice(0, 4); }
 const _baseOpenProductDetails = openProductDetails;
@@ -326,7 +332,9 @@ openProductDetails = function (pid) {
   rememberViewed(pid);
   const body = $('productDetailBody'); if (!body || body.querySelector('#favBtn')) return;
   const rel = relatedProducts(p);
-  body.insertAdjacentHTML('beforeend', `<div class="detail-extras"><button class="small-btn" id="favBtn" type="button" aria-pressed="${favourites.has(pid)}" onclick="toggleFavourite('${esc(pid)}')">${favourites.has(pid) ? '♥ Saved' : '♡ Save'}</button>${rel.length ? `<h3>You may also like</h3><div class="chip-row">${rel.map(r => `<button type="button" class="chip" onclick="openProductDetails('${esc(r.id)}')">${esc(r.name)}</button>`).join('')}</div>` : ''}</div>`);
+  const info = body.querySelector('.pd-info') || body;
+  info.insertAdjacentHTML('beforeend', `<div class="detail-extras"><button class="small-btn fav-btn" id="favBtn" type="button" aria-pressed="${favourites.has(pid)}" onclick="toggleFavourite('${esc(pid)}')">${favLabel(favourites.has(pid))}</button></div>`);
+  if (rel.length) body.insertAdjacentHTML('beforeend', `<section class="pd-related"><h3>More from ${esc(p.catName || 'this category')}</h3><div class="mini-row">${rel.map(miniCardHtml).join('')}</div></section>`);
 };
 async function reorder(orderId) {
   const { data: items, error } = await supabase.from('order_items').select('variant_id,quantity,promo_type').eq('order_id', orderId);
@@ -348,12 +356,4 @@ openOrders = async function () {
   const { data: orders } = session?.user ? await supabase.from('orders').select('id').eq('user_id', session.user.id).order('placed_at', { ascending: false }).limit(30) : { data: [] };
   const cards = [...document.querySelectorAll('#ordersBody > .admin-card')];
   cards.forEach((card, i) => { const o = (orders || [])[i]; if (o && !card.querySelector('.reorder-btn')) card.insertAdjacentHTML('beforeend', `<div class="admin-actions"><button class="small-btn reorder-btn" type="button" onclick="reorder('${esc(o.id)}')">Reorder</button><button class="small-btn" type="button" onclick="closeOrders();openSupport()">Get help</button></div>`); });
-};
-const _baseOpenAccountPanel = openAccountPanel;
-openAccountPanel = function () {
-  _baseOpenAccountPanel();
-  const body = $('authBody'); if (!body || body.querySelector('#acctMembership')) return;
-  const signOutBtn = [...body.querySelectorAll('button')].find(b => /Sign out/.test(b.textContent));
-  const html = `<button class="ghost-btn" id="acctMembership" type="button" onclick="closeAuth();openMembership()">Membership</button><button class="ghost-btn" type="button" onclick="closeAuth();openSupport()">Help &amp; support</button>`;
-  signOutBtn ? signOutBtn.insertAdjacentHTML('beforebegin', html) : body.insertAdjacentHTML('beforeend', html);
 };
