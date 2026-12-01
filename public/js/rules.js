@@ -29,7 +29,7 @@ function taajaBookingError(today,type,date){
  return null;
 }
 function taajaFormatDate(ymd){if(!taajaIsDate(ymd))return '';return new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(new Date(ymd+'T06:30:00Z'));}
-function taajaDeliveryTypeLabel(t){return t==='same_day'?'Same-day delivery':t==='advance'?'Advance delivery':'Delivery';}
+function taajaDeliveryTypeLabel(t){return t==='same_day'?'Instant delivery':t==='advance'?'Advance delivery':'Delivery';}
 function variantKg(v){const unit=String(v?.unit||'').trim().toLowerCase(),q=Number(v?.quantity);if(Number.isFinite(q)&&q>0){if(/^(kg|kgs|kilo|kilos|kilogram|kilograms)$/.test(unit))return q;if(/^(g|gm|gms|gram|grams)$/.test(unit))return q/1000;}const label=String(v?.name||'').toLowerCase().replace(/,/g,' ');const g=label.match(/(\d+(?:\.\d+)?)\s*(?:g|gm|gms|gram|grams)\b/);if(g)return Number(g[1])/1000;const kg=label.match(/(\d+(?:\.\d+)?)\s*(?:kg|kgs|kilo|kilos|kilogram|kilograms)\b/);if(kg)return Number(kg[1]);return null;}
 // The one variant both the product card and the detail screen show first: in-stock default, else first in-stock, else default.
 function defaultVariant(variants){const vs=variants||[],stocked=vs.filter(v=>v.in_stock);return stocked.find(v=>v.is_default)||stocked[0]||vs.find(v=>v.is_default)||vs[0]||null;}

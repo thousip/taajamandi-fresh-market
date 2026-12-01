@@ -294,6 +294,11 @@ function makeFake({ session = null, roles = [], db = fixtures() } = {}) {
         q.filters.push((r) => vs.includes(r[c]));
         return b;
       },
+      // supabase-js .is(col, null) (basket lines without a delivery mode)
+      is(c, v) {
+        q.filters.push((r) => (r[c] ?? null) === v);
+        return b;
+      },
       // supabase-js .not(col, 'in', '(a,b)') — only the 'in' form the admin panel uses
       not(c, op, list) {
         const vs = op === "in" ? String(list).replace(/^\(|\)$/g, "").split(",") : [list];
@@ -394,6 +399,10 @@ function makeFake({ session = null, roles = [], db = fixtures() } = {}) {
           if (a === "abandon") return { data: fake.abandonResult || { success: true, cancelled: true }, error: null };
           return { data: { error: "unknown" }, error: null };
         }
+        if (fn === "create-order" && opts.body?.mode === "group")
+          return { data: { success: true, group: { group_id: uid(880), reference: "TMG-20261202-ABCD1234", total_paise: opts.body.expected_total_paise, delivery_fee_paise: 0, orders: [
+            { order_id: uid(881), order_number: "TM-INSTANT-1", delivery_type: "same_day", delivery_date: "2026-12-02", total_paise: 1 },
+            { order_id: uid(882), order_number: "TM-ADVANCE-1", delivery_type: "advance", delivery_date: opts.body.advance_date, total_paise: 2 } ] } }, error: null };
         if (fn === "create-order")
           return {
             data: {
@@ -609,15 +618,16 @@ test("250 g, 500 g and 1 kg are each selectable and added as separate SKUs (gues
   await w.addDetailToBasket();
   w.openProductDetails(TOMATO);
   await w.addDetailToBasket();
+  // before 1 Dec only Advance exists, so the product page chose it (one possible mode is selected automatically)
   assert.deepEqual(JSON.parse(cartOf(w)), {
-    [V.t250]: { qty: 2, price: 1000, name: "250 g" },
-    [V.t500]: { qty: 1, price: 2000, name: "500 g" },
-    [V.t1k]: { qty: 1, price: 4000, name: "1 kg" },
+    [`${V.t250}::advance`]: { qty: 2, price: 1000, name: "250 g" },
+    [`${V.t500}::advance`]: { qty: 1, price: 2000, name: "500 g" },
+    [`${V.t1k}::advance`]: { qty: 1, price: 4000, name: "1 kg" },
   });
   assert.deepEqual(JSON.parse(w.localStorage.getItem("taajamandi_guest_cart_v1")), {
-    [V.t250]: { qty: 2 },
-    [V.t500]: { qty: 1 },
-    [V.t1k]: { qty: 1 },
+    [`${V.t250}::advance`]: { qty: 2, mode: "advance" },
+    [`${V.t500}::advance`]: { qty: 1, mode: "advance" },
+    [`${V.t1k}::advance`]: { qty: 1, mode: "advance" },
   });
   assert.equal($("cartCount").textContent, "4");
   assert.equal(w.eval("cartSubtotal()"), 80);
@@ -643,9 +653,10 @@ test("authenticated cart: guest merge and per-variant cart_items rows", async ()
   w.selectDetailVariant(V.t500);
   await w.addDetailToBasket();
   const rows = Object.fromEntries(
-    fake.db.cart_items.map((r) => [r.variant_id, Number(r.quantity)]),
+    fake.db.cart_items.map((r) => [`${r.variant_id}::${r.delivery_mode || ""}`, Number(r.quantity)]),
   );
-  assert.deepEqual(rows, { [V.t500]: 3, [V.t250]: 1 });
+  // the merged guest line has no mode yet; the new lines are Advance (a different mode is a separate line, never merged)
+  assert.deepEqual(rows, { [`${V.t500}::`]: 2, [`${V.t500}::advance`]: 1, [`${V.t250}::advance`]: 1 });
 });
 
 test("checkout on 18 Nov: advance only, default 1 Dec, later dates allowed, earlier blocked", async () => {
@@ -671,14 +682,12 @@ test("checkout on 18 Nov: advance only, default 1 Dec, later dates allowed, earl
 
 test("checkout at 23:59 IST on 30 Nov is advance-only; at 00:00 IST 1 Dec same-day opens", async () => {
   let { w, $ } = await boot({ now: "2026-11-30T18:29:00Z", session: { user: { id: USER } } });
-  w.openProductDetails(TOMATO);
-  await w.addDetailToBasket();
+  await w.changeQty(V.t1k + "::", 1); // older basket line without a delivery mode
   await w.openCheckout();
   assert.equal($("ckDeliveryDate").value, "2026-12-01");
   assert.ok($("dt_same_day").disabled);
   ({ w, $ } = await boot({ now: "2026-11-30T18:30:00Z", session: { user: { id: USER } } }));
-  w.openProductDetails(TOMATO);
-  await w.addDetailToBasket();
+  await w.changeQty(V.t1k + "::", 1);
   await w.openCheckout();
   assert.ok(!$("dt_same_day").disabled);
   assert.ok($("dt_same_day").checked);
@@ -691,8 +700,7 @@ test("checkout at 23:59 IST on 30 Nov is advance-only; at 00:00 IST 1 Dec same-d
 
 test("checkout from 2 Dec: same-day today by default; advance moves to tomorrow", async () => {
   const { w, $ } = await boot({ now: "2026-12-02T04:00:00Z", session: { user: { id: USER } } });
-  w.openProductDetails(TOMATO);
-  await w.addDetailToBasket();
+  await w.changeQty(V.t1k + "::", 1); // older basket line without a delivery mode
   await w.openCheckout();
   assert.ok(!$("dt_same_day").disabled);
   assert.ok($("dt_same_day").checked);
@@ -1126,7 +1134,8 @@ const withCart = (lines, user = USER) => {
 };
 const serverRows = (fake) =>
   Object.fromEntries(fake.db.cart_items.map((r) => [r.variant_id, Number(r.quantity)]));
-const memCart = (w) => Object.fromEntries(Object.entries(JSON.parse(cartOf(w))).map(([k, x]) => [k, x.qty]));
+// Basket keys are "<size id>::<mode>" (1 Dec 2026). Older lines without a mode ("<id>::") are named by size id here.
+const memCart = (w) => Object.fromEntries(Object.entries(JSON.parse(cartOf(w))).map(([k, x]) => [k.endsWith("::") ? k.slice(0, -2) : k, x.qty]));
 const cartWrites = (fake) => fake.log.filter((l) => l.table === "cart_items" && l.op !== "select").length;
 const SIGNED = { user: { id: USER, email: "test@example.test" } };
 const OTHER = "d0000000-0000-4000-8000-0000000000aa";
@@ -1217,7 +1226,7 @@ test("basket: a corrupted legacy line is quarantined, never turned into 50, neve
 test("basket: choosing a valid quantity for a quarantined line replaces the corrupted value", async () => {
   const { w, fake } = await boot({ session: SIGNED, db: withCart({ [V.t250]: 303872 }) });
   await tick();
-  await w.changeQty(V.t250, 1);
+  await w.changeQty(V.t250 + "::", 1);
   assert.deepEqual(serverRows(fake), { [V.t250]: 1 });
   assert.deepEqual(memCart(w), { [V.t250]: 1 });
   assert.equal(w.eval("cartQuarantine.length"), 0);
@@ -1264,10 +1273,10 @@ test("basket: signing out and in as a different account does not carry the first
 test("basket: adding beyond 50 of one size is refused", async () => {
   const { w, fake, env } = await boot({ session: SIGNED, db: withCart({ [V.t500]: 50 }) });
   await tick();
-  await w.changeQty(V.t500, 1);
+  await w.changeQty(V.t500 + "::", 1);
   assert.equal(serverRows(fake)[V.t500], 50);
   assert.match(env.alerts.at(-1), /up to 50/);
-  await w.changeQty(V.t500, -1);
+  await w.changeQty(V.t500 + "::", -1);
   assert.equal(serverRows(fake)[V.t500], 49);
 });
 
@@ -2149,7 +2158,8 @@ test("cards: a tracked size with nothing left is out of stock; an older database
   fake.stock = [{ variant_id: V.t250, track_stock: true, available: 0, low_stock: false }, { variant_id: V.t500, track_stock: true, available: 0, low_stock: false }, { variant_id: V.t1k, track_stock: true, available: 0, low_stock: false }];
   const { $ } = await boot({ shared: fake });
   await until(() => cardOf($, "Tomato"));
-  assert.equal(cardOf($, "Tomato").querySelector(".add-btn").textContent, "Out of stock");
+  // 1 Dec 2026: zero stock blocks Instant only; Advance can still be booked, so the card offers the sizes
+  assert.equal(cardOf($, "Tomato").querySelector(".add-btn").textContent, "Choose size");
   const old = makeFake();
   old.stockError = "function public.catalogue_stock() does not exist";
   const b = await boot({ shared: old });
@@ -2331,4 +2341,174 @@ test("assign delivery: an active assignment is not overwritten; moving it asks f
   const moved = calls.find((c) => c.reassign);
   assert.deepEqual([moved.reassign, moved.reason], [true, "Rider unreachable"]);
   assert.ok(env.alerts.some((a) => /Delivery assigned/.test(a)));
+});
+
+// ---------------- Instant + Advance delivery (1 Dec 2026) ----------------
+const IA_NOW = "2026-12-02T04:00:00Z"; // 09:30 IST on 2 Dec: both modes exist
+const basketKeys = (w) => Object.keys(JSON.parse(cartOf(w))).sort();
+
+test("IA: the Instant category comes first and lists only Instant-enabled products with stock today", async () => {
+  const db = fixtures();
+  db.products.find((p) => p.id === CAPSICUM).instant_delivery_enabled = false;
+  const fake = makeFake({ db });
+  fake.stock = [{ variant_id: V.sp, track_stock: true, available: 0, low_stock: false }];
+  const { w, $ } = await boot({ shared: fake, now: IA_NOW });
+  await until(() => cardOf($, "Tomato"));
+  const first = $("categories").querySelector(".cat-tile");
+  assert.equal(first.dataset.cat, "instant", "Instant is the first tile");
+  const names = w.filteredProducts("instant", "").map((p) => p.name).sort();
+  assert.deepEqual(names, ["Brinjal", "Tomato"], "Capsicum (Instant off) and Spinach (no stock) are not listed");
+  assert.equal(w.categoryPath("instant"), "/instant");
+  assert.equal(w.eval("products.length"), 4, "no duplicate product records");
+});
+
+test("IA: product page — both modes need a choice; one mode is chosen automatically; zero stock explains Instant", async () => {
+  const db = fixtures();
+  db.products.find((p) => p.id === CAPSICUM).instant_delivery_enabled = false;
+  const fake = makeFake({ db });
+  fake.stock = [{ variant_id: V.sp, track_stock: true, available: 0, low_stock: false }];
+  const { w, $ } = await boot({ shared: fake, now: IA_NOW });
+  await until(() => cardOf($, "Tomato"));
+  w.openProductDetails(TOMATO);
+  assert.ok($("detailAddBtn").disabled, "no mode chosen yet");
+  assert.match($("detailAddBtn").textContent, /Choose Instant or Advance/);
+  $("productDetailBody").querySelector('.mode-opt[data-mode="instant"]').click();
+  assert.equal($("productDetailBody").querySelector('.mode-opt[aria-checked="true"]').dataset.mode, "instant");
+  await w.addDetailToBasket();
+  assert.deepEqual(basketKeys(w), [`${V.t1k}::instant`]);
+  w.openProductDetails(CAPSICUM);
+  assert.equal($("productDetailBody").querySelector('.mode-opt[aria-checked="true"]').dataset.mode, "advance", "only Advance: selected automatically");
+  assert.ok($("productDetailBody").querySelector('.mode-opt[data-mode="instant"]').disabled);
+  w.openProductDetails(SPINACH);
+  const inst = $("productDetailBody").querySelector('.mode-opt[data-mode="instant"]');
+  assert.ok(inst.disabled);
+  assert.match(inst.textContent, /out of stock today.*Advance/);
+  assert.equal($("productDetailBody").querySelector('.mode-opt[aria-checked="true"]').dataset.mode, "advance");
+});
+
+test("IA: the same size as Instant and as Advance stays two lines; the basket groups them with subtotals", async () => {
+  const { w, $ } = await boot({ now: IA_NOW });
+  await w.changeQty(w.cartKey(V.t1k, "instant"), 1);
+  await w.changeQty(w.cartKey(V.t1k, "advance"), 2);
+  assert.deepEqual(basketKeys(w), [`${V.t1k}::advance`, `${V.t1k}::instant`].sort());
+  w.openCart();
+  const groups = [...$("cartItems").querySelectorAll(".cart-group")].map((g) => g.dataset.group);
+  assert.deepEqual(groups, ["instant", "advance"]);
+  assert.match($("cartItems").querySelector('[data-group="instant"] .cart-group-sub').textContent, /₹40/);
+  assert.match($("cartItems").querySelector('[data-group="advance"] .cart-group-sub').textContent, /₹80/);
+  assert.match($("cartFoot").textContent, /delivered separately, paid together, with one delivery fee/);
+  const guest = JSON.parse(w.localStorage.getItem("taajamandi_guest_cart_v1"));
+  assert.deepEqual(guest[`${V.t1k}::advance`], { qty: 2, mode: "advance" });
+});
+
+test("IA: a line is never moved to another mode silently; the customer moves it, and older lines must choose before mixing", async () => {
+  const fake = makeFake({ session: { user: { id: USER, email: "test@example.test" } } });
+  const { w, $, env } = await boot({ shared: fake, now: IA_NOW });
+  await w.changeQty(w.cartKey(V.b250, "instant"), 1);
+  await w.changeQty(V.t1k + "::", 1); // an older line without a mode
+  w.openCart();
+  assert.ok($("cartFoot").querySelector("button.primary-btn").disabled, "mixed with an unchosen line: checkout blocked");
+  assert.match($("cartFoot").textContent, /Choose Instant or Advance delivery for every item/);
+  // now Brinjal 250 g runs out: the Instant line is flagged with a move button, not changed
+  w.eval(`Object.assign(products.find(p=>p.name==='Brinjal').variants.find(v=>v.id===${JSON.stringify(V.b250)}),{in_stock:false,track_stock:true,stock_left:0})`);
+  w.renderCart();
+  assert.match($("cartItems").textContent, /out of stock today/);
+  assert.equal(JSON.parse(cartOf(w))[`${V.b250}::instant`].qty, 1, "still Instant until the customer acts");
+  await w.setLineMode(w.cartKey(V.b250, "instant"), "advance");
+  await w.setLineMode(V.t1k + "::", "advance");
+  assert.deepEqual(basketKeys(w), [`${V.b250}::advance`, `${V.t1k}::advance`].sort());
+  const rows = fake.db.cart_items.map((r) => `${r.variant_id}::${r.delivery_mode || ""}`).sort();
+  assert.deepEqual(rows, [`${V.b250}::advance`, `${V.t1k}::advance`].sort(), "the server basket matches");
+  assert.ok(!$("cartFoot").querySelector("button.primary-btn").disabled);
+  assert.equal(env.alerts.length, 0);
+});
+
+test("IA: mixed basket checkout — two delivery groups, one payment, one fee, group request with idempotency key", async () => {
+  const { w, $, fake } = await boot({ now: IA_NOW, session: { user: { id: USER, email: "test@example.test" } } });
+  await w.changeQty(w.cartKey(V.t1k, "instant"), 1);
+  await w.changeQty(w.cartKey(V.c1k, "advance"), 1);
+  await w.openCheckout();
+  assert.equal($("dt_same_day"), null, "no single delivery-type choice for a mixed basket");
+  assert.ok($("ckSlotInstant") && $("ckSlotAdvance"));
+  assert.equal($("ckAdvanceDate").value, "2026-12-03");
+  assert.equal($("ckCoupon"), null, "coupons are for single-delivery baskets");
+  await w.captureCheckoutLocation();
+  $("ckZone").value = ZONE;
+  w.onZoneChange();
+  assert.match($("zoneMsg").textContent, /Instant · today: ₹40\. Advance booking: ₹60\. Total to pay: ₹100/);
+  $("ckAddr").value = "1-2-3 Test Street";
+  $("ckAdvanceDate").value = "2026-12-01";
+  w.updatePlaceOrderState();
+  assert.ok($("placeOrderBtn").disabled, "an Advance date in the past is refused");
+  $("ckAdvanceDate").value = "2026-12-05";
+  w.updatePlaceOrderState();
+  assert.ok(!$("placeOrderBtn").disabled);
+  await w.placeOrder();
+  const body = fake.invokes.find((i) => i.fn === "create-order").body;
+  assert.equal(body.mode, "group");
+  assert.match(body.idempotency_key, /^ck-/);
+  assert.equal(body.advance_date, "2026-12-05");
+  assert.equal(body.expected_total_paise, 10000);
+  assert.equal(body.coupon_code, undefined);
+  assert.equal(body.delivery_type, undefined, "the server decides each order's type from the basket");
+  assert.deepEqual([...$("confirmGroups").querySelectorAll(".ck-group")].map((g) => g.dataset.group), ["instant", "advance"]);
+  assert.match($("confirmBody").textContent, /TMG-20261202-ABCD1234/);
+  assert.deepEqual(basketKeys(w), [], "basket emptied after the server accepted the checkout");
+});
+
+test("IA: My orders shows each delivery separately, the checkout it belongs to, booking status and one Pay now per checkout", async () => {
+  const db = fixtures();
+  const G = uid(870);
+  db.checkout_groups = [{ id: G, reference: "TMG-20261202-XYZ98765", total_paise: 10000, payment_status: "pending", user_id: USER }];
+  db.orders = [
+    { id: uid(871), user_id: USER, order_number: "TM-I-1", status: "pending", payment_method: "razorpay", payment_status: "pending", subtotal_paise: 4000, delivery_fee_paise: 0, discount_paise: 0, total_paise: 4000, placed_at: "2026-12-02T04:00:00Z", delivery_date: "2026-12-02", delivery_type: "same_day", checkout_group_id: G },
+    { id: uid(872), user_id: USER, order_number: "TM-A-1", status: "pending", payment_method: "razorpay", payment_status: "pending", subtotal_paise: 6000, delivery_fee_paise: 0, discount_paise: 0, total_paise: 6000, placed_at: "2026-12-02T04:00:00Z", delivery_date: "2026-12-05", delivery_type: "advance", checkout_group_id: G },
+  ];
+  db.order_items = [
+    { order_id: uid(871), product_name: "Tomato", variant_name: "1 kg", quantity: 1, line_total_paise: 4000, fulfilment_status: null },
+    { order_id: uid(872), product_name: "Capsicum", variant_name: "1 kg", quantity: 1, line_total_paise: 6000, fulfilment_status: "awaiting_procurement" },
+  ];
+  const { w, $ } = await boot({ db, now: IA_NOW, session: { user: { id: USER, email: "test@example.test" } } });
+  await w.openOrders();
+  await until(() => /TM-A-1/.test($("ordersBody").textContent));
+  const text = $("ordersBody").textContent;
+  assert.match(text, /Instant delivery/);
+  assert.match(text, /Advance delivery/);
+  assert.equal((text.match(/Part of checkout TMG-20261202-XYZ98765/g) || []).length, 2);
+  assert.match(text, /Being sourced/);
+  assert.equal($("ordersBody").querySelectorAll(".pay-now-btn").length, 1, "one payment for the whole checkout");
+  assert.match($("ordersBody").querySelector(".pay-now-btn").getAttribute("onclick"), /,true\)/);
+});
+
+test("IA admin: Instant orders and Advance bookings are separate views; waiting bookings can be allocated (server decides)", async () => {
+  const db = fixtures();
+  const order = (n, type, status = "confirmed") => ({ id: uid(n), order_number: `TM-${type}-${n}`, user_id: USER, status, payment_method: "cod", payment_status: "pending", placed_at: "2026-12-02T04:00:00Z", delivery_date: type === "same_day" ? "2026-12-02" : "2026-12-06", delivery_type: type, total_paise: 4000, delivery_address_snapshot: { area: "BHEL" } });
+  db.orders = [order(710, "same_day"), order(711, "advance"), order(712, "advance", "cancelled")];
+  db.order_items = [
+    { id: uid(720), order_id: uid(710), variant_id: V.t1k, product_name: "Tomato", variant_name: "1 kg", quantity: 1, line_total_paise: 4000, fulfilment_status: "reserved" },
+    { id: uid(721), order_id: uid(711), variant_id: V.c1k, product_name: "Capsicum", variant_name: "1 kg", quantity: 3, line_total_paise: 18000, fulfilment_status: "awaiting_procurement" },
+    { id: uid(722), order_id: uid(712), variant_id: V.b1k, product_name: "Brinjal", variant_name: "1 kg", quantity: 2, line_total_paise: 7200, fulfilment_status: "awaiting_procurement" },
+  ];
+  db.delivery_assignments = [];
+  db.order_item_checks = [];
+  const fake = makeFake({ db, session: { user: { id: USER } }, roles: ["admin"] });
+  fake.adminOps = (body) => body.action === "allocate_bookings" ? { data: { success: true, result: { allocated_lines: 1, allocated_quantity: 3, still_waiting: 0 } }, error: null } : { data: { error: "unexpected" }, error: null };
+  const { w, $, env } = await boot({ shared: fake, now: IA_NOW });
+  w.setAdminOrderMode("instant");
+  await until(() => $("adminBody").textContent.includes("Instant orders ("));
+  assert.match($("adminBody").textContent, /TM-same_day-710/);
+  assert.doesNotMatch($("adminBody").textContent, /TM-advance-711/);
+  assert.match($("adminBody").textContent, /Stock reserved/);
+  w.setAdminOrderMode("advance");
+  await until(() => $("adminBody").textContent.includes("Advance bookings ("));
+  assert.doesNotMatch($("adminBody").textContent, /TM-same_day-710/);
+  const waiting = $("awaitingStock").textContent;
+  assert.match(waiting, /Capsicum · 1 kg · 1 booking · 3 units/);
+  assert.doesNotMatch(waiting, /Brinjal/, "a cancelled booking is not waiting");
+  env.promptAnswer = null;
+  w.confirm = () => true;
+  await w.allocateBookings(V.c1k, "Capsicum · 1 kg");
+  const call = fake.invokes.find((i) => i.fn === "admin-ops" && i.body.action === "allocate_bookings");
+  assert.deepEqual(JSON.parse(JSON.stringify(call.body)), { action: "allocate_bookings", variant_id: V.c1k });
+  assert.match(env.alerts.at(-1), /Allocated 1 booking line \(3 units\)\. Still waiting: 0/);
 });

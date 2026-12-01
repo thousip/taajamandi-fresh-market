@@ -87,20 +87,37 @@ function liveDealFor(variantId) {
 }
 // Mirrors create_order_from_cart where the browser can know the inputs. Any difference (e.g. a total cap reached by
 // other customers) makes the server refuse the order with a clear message instead of changing the price.
-function cartPricing(zone) {
+// Instant + Advance (1 Dec 2026): a basket with both modes becomes two orders on the server, so deals and free items are
+// worked out per delivery group and the delivery fee once on the combined value (create_checkout_group does the same).
+function cartPricing(zone, mode) {
+  if (mode === undefined && typeof basketModes === 'function') {
+    const bm = basketModes();
+    if (bm.instant && bm.advance) {
+      const parts = ['instant', 'advance'].map(m => ({ mode: m, pr: cartPricing(null, m) }));
+      const lines = Object.assign({}, ...parts.map(x => x.pr.lines));
+      const regular = parts.reduce((s, x) => s + x.pr.regular, 0), discount = parts.reduce((s, x) => s + x.pr.discount, 0), payable = regular - discount;
+      let fee = null, feeWaived = false;
+      if (zone) {
+        fee = zone.free_delivery_min_paise != null && payable >= Number(zone.free_delivery_min_paise) ? 0 : Number(zone.delivery_fee_paise || 0);
+        if (fee > 0 && membership.status === 'active' && Number(membership.remaining) > 0) { fee = 0; feeWaived = true; }
+      }
+      return { lines, regular, discount, payable, free: parts.flatMap(x => x.pr.free), fee, feeWaived, total: fee == null ? null : payable + fee, parts };
+    }
+  }
   const lines = {}; let regular = 0, discount = 0;
   for (const [id, c] of cartEntries()) {
+    if (mode !== undefined && mode !== null && (c.mode || '') !== mode) continue;
     const price = Number(c.variant.price_paise), qty = Math.floor(Number(c.qty) || 0);
     regular += price * qty;
-    const d = liveDealFor(id);
-    lines[id] = { price, qty, units: d && d.deal_price_paise < price ? Math.min(qty, d.max_units_per_order) : 0, deal: d };
+    const d = liveDealFor(c.variant.id);
+    lines[id] = { price, qty, units: d && d.deal_price_paise < price ? Math.min(qty, d.max_units_per_order) : 0, deal: d, variantId: c.variant.id };
   }
   for (const l of Object.values(lines)) {
     if (l.units && regular < Number(l.deal.min_order_paise || 0)) l.units = 0;
     if (l.units) discount += (l.price - l.deal.deal_price_paise) * l.units;
   }
   const payable = regular - discount;
-  const ids = new Set(Object.keys(lines));
+  const ids = new Set(Object.values(lines).map(l => l.variantId));
   const free = promo.freeItems.filter(f => {
     const v = currentVariant(f.free_variant_id);
     if (!v || !v.in_stock || !promoEligible(f.eligibility)) return false;
@@ -121,7 +138,7 @@ function dealTag(p) {
   return d ? `<span class="tag deal-tag">${esc(d.d.label || fmt(rupees(d.d.deal_price_paise)) + ' deal')}</span>` : '';
 }
 function cartLineNote(id) {
-  const l = cartPricing(null).lines[id];
+  const l = cartPricing(null, (cart[id]?.mode) || '').lines[id] || cartPricing(null).lines[id];
   if (!l?.units) return '';
   return `<div class="deal-note">${l.units} at ${fmt(rupees(l.deal.deal_price_paise))} <s>${fmt(rupees(l.price))}</s> (offer)${l.qty > l.units ? ` · ${l.qty - l.units} at ${fmt(rupees(l.price))}` : ''}</div>`;
 }
@@ -343,8 +360,9 @@ async function reorder(orderId) {
   for (const it of items || []) {
     if (it.promo_type === 'free_item') continue;
     const v = it.variant_id && currentVariant(it.variant_id);
-    if (!v || !v.in_stock) { skipped++; continue; }
-    for (let i = 0; i < Math.min(Math.floor(Number(it.quantity)), MAX_LINE_QTY); i++) await changeQty(v.id, 1);
+    if (!v || !(typeof orderable === "function" ? orderable(v) : v.in_stock)) { skipped++; continue; }
+    const mode = typeof autoMode === 'function' ? autoMode(v) : null; // reorder: one possible mode is used; otherwise the customer chooses in the basket
+    for (let i = 0; i < Math.min(Math.floor(Number(it.quantity)), MAX_LINE_QTY); i++) await changeQty(cartKey(v.id, mode), 1);
     added++;
   }
   notify(added ? `Added ${added} item${added === 1 ? '' : 's'} to your basket${skipped ? `; ${skipped} not available today` : ''}. Prices are today's prices.` : 'None of these items are available today.');
