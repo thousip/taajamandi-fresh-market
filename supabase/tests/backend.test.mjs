@@ -1411,10 +1411,10 @@ test("tracked stock: reserved atomically at checkout, never oversold, released o
     update public.product_variants set track_stock = true where id = '${V.banana}';`);
   const a = await place(U.cust, ADDR, { [V.banana]: 3 });
   assert.deepEqual(await stockOf(V.banana), { h: 5, r: 3 });
-  await rejects(place(U.other, ADDR2, { [V.banana]: 3 }), /Only 2 left of Banana/);
+  await rejects(sameDay(U.other, ADDR2, { [V.banana]: 3 }), /Only 2 left of Banana/); // Instant refuses; Advance would book (1 Dec)
   assert.deepEqual(await stockOf(V.banana), { h: 5, r: 3 }, "a refused checkout reserves nothing");
   const b = await place(U.other, ADDR2, { [V.banana]: 2 });
-  await rejects(place(U.cust, ADDR, { [V.banana]: 1 }), /out of stock/);
+  await rejects(sameDay(U.cust, ADDR, { [V.banana]: 1 }), /out of stock/);
   const pub = await as(null, async () => (await db.query(`select * from public.catalogue_stock() where variant_id=$1`, [V.banana])).rows[0], { role: "anon" });
   assert.equal(Number(pub.available), 0);
   // admin cancel (the function releases itself): the trigger closes the reservation without releasing twice
@@ -1525,6 +1525,237 @@ test("controls rollback: refuses while switches are changed; once reset it runs 
     await db.exec(`update public.free_offers set starts_at = null, ends_at = null, cod_allowed = false; update public.inventory set low_stock_threshold = 0;`);
     await db.exec(rb);
     assert.equal((await one(`select to_regclass('public.inventory_reservations') t`)).t, null);
+    assert.deepEqual(await one(`select (select count(*)::int from public.orders) o, (select count(*)::int from public.order_items) i`), before);
+  } finally { await db.exec("rollback"); }
+});
+
+// ---- 1 Dec 2026: Instant + Advance delivery, checkout groups (one payment), Advance bookings ------------------------
+const IA = "e0000000-0000-4000-8000-000000000021", IA2 = "e0000000-0000-4000-8000-000000000022";
+const IA_ADDR = id(410), IA_ADDR2 = id(411), IA_NOW = "2026-12-02 09:00+05:30";
+async function modeCart(user, lines) {
+  await db.query(`insert into public.carts(user_id) values ($1) on conflict do nothing`, [user]);
+  const c = await one(`select id from public.carts where user_id=$1`, [user]);
+  await db.query(`delete from public.cart_items where cart_id=$1`, [c.id]);
+  for (const [variant, qty, mode] of lines)
+    await db.query(`insert into public.cart_items(cart_id, variant_id, quantity, delivery_mode) values ($1,$2,$3,$4)`, [c.id, variant, qty, mode]);
+  return c.id;
+}
+const basketOf = async (user) => (await db.query(`select ci.variant_id, ci.quantity::int q, ci.delivery_mode m from public.cart_items ci join public.carts c on c.id=ci.cart_id where c.user_id=$1 order by ci.variant_id, ci.delivery_mode nulls first`, [user])).rows;
+const checkout = (user, addr, { zone = ZONE, method = "cod", expected = null, key = `key-${Math.random().toString(36).slice(2, 12)}`, advDate = "2026-12-04", now = IA_NOW } = {}) =>
+  as(null, async () => (await one(`select public.create_checkout_group($1,$2,$3,$4,null,null,$5::date,null,$6::date,$7,null,$8) r`,
+    [user, addr, zone, method, "2026-12-02", advDate, expected, key])).r, { now });
+const groupPay = (user, gid, rzp, amount) => as(null, async () => (await one(`select public.attach_razorpay_group($1,$2,$3,$4) r`, [user, gid, rzp, amount])).r);
+const childrenOf = async (gid) => (await db.query(`select id, delivery_type, status, payment_status, delivery_fee_paise fee, total_paise from public.orders where checkout_group_id=$1 order by delivery_type desc`, [gid])).rows;
+const linesOf = async (oid) => (await db.query(`select variant_id, quantity::int q, fulfilment_status f from public.order_items where order_id=$1 and promo_type is null order by created_at, id`, [oid])).rows;
+const setStock = (v, onHand, tracked = true) => db.exec(`insert into public.inventory(variant_id, quantity_on_hand, quantity_reserved) values ('${v}', ${onHand}, 0)
+  on conflict (variant_id) do update set quantity_on_hand = ${onHand}, quantity_reserved = 0;
+  update public.inventory_reservations set status = 'released' where variant_id = '${v}' and status = 'held';
+  update public.product_variants set track_stock = ${tracked} where id = '${v}';`);
+
+test("IA setup: two fresh customers; banana tracked with 5 in stock; tomato untracked", async () => {
+  await db.exec(`insert into auth.users(id) values ('${IA}'),('${IA2}');
+    insert into public.profiles(id, full_name) values ('${IA}','IA One'),('${IA2}','IA Two');
+    insert into public.addresses(id, user_id, recipient_name, phone, address_line1, area, city, state, pincode, latitude, longitude)
+      values ('${IA_ADDR}','${IA}','IA','9000000021','21 Test St','Lingampally','Hyderabad','Telangana','',17.53,78.3056),
+             ('${IA_ADDR2}','${IA2}','IA2','9000000022','22 Test St','Lingampally','Hyderabad','Telangana','',17.53,78.3056);
+    update public.products set instant_delivery_enabled = true, next_day_delivery_enabled = true where id in ('${P.tomato}','${P.banana}');`);
+  await setStock(V.banana, 5);
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 0 });
+});
+
+test("IA 1-4: a basket line only takes a mode the product allows; Instant needs stock for tracked sizes", async () => {
+  await db.exec(`update public.products set next_day_delivery_enabled = false where id = '${P.tomato}'`);
+  await rejects(modeCart(IA, [[V.t1k, 1, "advance"]]), /not available for Advance delivery/);
+  await modeCart(IA, [[V.t1k, 1, "instant"]]); // Instant only → Instant allowed
+  await db.exec(`update public.products set next_day_delivery_enabled = true, instant_delivery_enabled = false where id = '${P.tomato}'`);
+  await rejects(modeCart(IA, [[V.t1k, 1, "instant"]]), /not available for Instant delivery/);
+  await modeCart(IA, [[V.t1k, 1, "advance"]]); // Advance only → Advance allowed
+  await db.exec(`update public.products set instant_delivery_enabled = true where id = '${P.tomato}'`);
+  await rejects(modeCart(IA, [[V.banana, 6, "instant"]]), /only 5 left for Instant delivery/);
+  await modeCart(IA, [[V.banana, 6, "advance"]]); // Advance is allowed beyond stock (booking)
+  await rejects(db.query(`insert into public.cart_items(cart_id, variant_id, quantity, delivery_mode) values ((select id from public.carts where user_id=$1),$2,1,'express')`, [IA, V.t1k]), /cart_items_delivery_mode_check/);
+});
+
+test("IA 5: the same size can sit in the basket as Instant and as Advance, as two lines; never merged", async () => {
+  await modeCart(IA, [[V.t1k, 2, "instant"], [V.t1k, 3, "advance"]]);
+  assert.deepEqual((await basketOf(IA)).map((r) => [r.q, r.m]), [[3, "advance"], [2, "instant"]]);
+  await rejects(db.query(`insert into public.cart_items(cart_id, variant_id, quantity, delivery_mode) values ((select id from public.carts where user_id=$1),$2,1,'instant')`, [IA, V.t1k]), /cart_items_line_key|duplicate key/);
+});
+
+test("IA 6-7: a mixed basket becomes one checkout group with an Instant and an Advance order; delivery fee charged once", async () => {
+  await modeCart(IA, [[V.banana, 2, "instant"], [V.t1k, 1, "instant"], [V.t250, 2, "advance"]]);
+  const g = await checkout(IA, IA_ADDR, { zone: ZONE_FEE });
+  assert.match(g.reference, /^TMG-20261202-[0-9A-F]{8}$/);
+  const kids = await childrenOf(g.group_id);
+  assert.deepEqual(kids.map((k) => [k.delivery_type, k.fee]), [["same_day", 3000], ["advance", 0]], "one fee, on the Instant order");
+  assert.equal(g.total_paise, kids.reduce((s, k) => s + k.total_paise, 0));
+  assert.equal(g.total_paise, 2 * 6000 + 4000 + 2 * 1000 + 3000, "goods + one delivery fee");
+  assert.deepEqual(await basketOf(IA), [], "the whole basket was used");
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 2 }, "Instant banana reserved");
+  assert.deepEqual((await linesOf(kids[0].id)).map((l) => l.f).sort(), [null, "reserved"], "tracked line reserved; untracked line has no status");
+  const types = await one(`select delivery_type d, delivery_date::text dt from public.orders where id=$1`, [kids[1].id]);
+  assert.deepEqual(types, { d: "advance", dt: "2026-12-04" });
+  for (const k of kids) await admin(k.id, "cancelled", "test");
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 0 }, "cancelling releases the Instant reservation");
+});
+
+test("IA 8: free delivery is judged on the combined basket, not per order", async () => {
+  await db.exec(`update public.delivery_zones set free_delivery_min_paise = 10000 where id = '${ZONE_FEE}'`);
+  await modeCart(IA, [[V.t1k, 1, "instant"], [V.t1k, 2, "advance"]]); // 4000 + 8000 = 12000 ≥ 10000
+  const g = await checkout(IA, IA_ADDR, { zone: ZONE_FEE });
+  assert.equal(g.delivery_fee_paise, 0);
+  assert.deepEqual((await childrenOf(g.group_id)).map((k) => k.fee), [0, 0]);
+  assert.equal(g.total_paise, 12000);
+  for (const k of await childrenOf(g.group_id)) await admin(k.id, "cancelled", "test");
+  await db.exec(`update public.delivery_zones set free_delivery_min_paise = null where id = '${ZONE_FEE}'`);
+});
+
+test("IA 9: a repeated submission (same key) returns the same checkout and creates nothing new", async () => {
+  await modeCart(IA, [[V.t1k, 1, "instant"], [V.t250, 1, "advance"]]);
+  const g = await checkout(IA, IA_ADDR, { key: "double-tap-0001" });
+  const before = await one(`select count(*)::int n from public.orders where user_id=$1`, [IA]);
+  const again = await checkout(IA, IA_ADDR, { key: "double-tap-0001" });
+  assert.equal(again.group_id, g.group_id);
+  assert.equal(again.duplicate, true);
+  assert.equal((await one(`select count(*)::int n from public.orders where user_id=$1`, [IA])).n, before.n);
+  for (const k of await childrenOf(g.group_id)) await admin(k.id, "cancelled", "test");
+});
+
+test("IA 10-11: a changed total or an Instant stock race refuses the whole checkout; nothing is created or reserved", async () => {
+  await modeCart(IA, [[V.banana, 3, "instant"], [V.t250, 1, "advance"]]);
+  const groupsBefore = (await one(`select count(*)::int n from public.checkout_groups where user_id=$1`, [IA])).n;
+  await rejects(checkout(IA, IA_ADDR, { expected: 1 }), /Prices or offers changed/);
+  assert.equal((await basketOf(IA)).length, 2, "basket intact");
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 0 }, "nothing reserved");
+  const other = await sameDay(IA2, IA_ADDR2, { [V.banana]: 3 }); // someone else takes 3 of 5 first
+  await rejects(checkout(IA, IA_ADDR), /Only 2 left of Banana/);
+  assert.equal((await basketOf(IA)).length, 2, "basket intact after the race");
+  assert.equal((await one(`select count(*)::int n from public.checkout_groups where user_id=$1`, [IA])).n, groupsBefore, "no checkout group was created");
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 3 }, "only the other customer's reservation");
+  await admin(other.order_id, "cancelled", "test");
+});
+
+test("IA 12: Advance at zero stock is booked as awaiting procurement; no stock is reserved and none goes negative", async () => {
+  await setStock(V.banana, 0);
+  await modeCart(IA, [[V.banana, 4, "advance"]]);
+  await rejects(modeCart(IA2, [[V.banana, 1, "instant"]]), /only 0 left for Instant/);
+  const g = await checkout(IA, IA_ADDR);
+  const [adv] = await childrenOf(g.group_id);
+  assert.equal(adv.delivery_type, "advance");
+  assert.deepEqual(await linesOf(adv.id), [{ variant_id: V.banana, q: 4, f: "awaiting_procurement" }]);
+  assert.deepEqual(await stockOf(V.banana), { h: 0, r: 0 });
+  assert.equal((await one(`select count(*)::int n from public.inventory_reservations where order_id=$1`, [adv.id])).n, 0);
+  await admin(adv.id, "cancelled", "test");
+  assert.deepEqual(await stockOf(V.banana), { h: 0, r: 0 }, "cancelling an unallocated booking releases nothing");
+});
+
+test("IA 13: allocation gives arriving stock to the oldest booking first, never skips one, never allocates twice", async () => {
+  await setStock(V.banana, 0);
+  await modeCart(IA, [[V.banana, 3, "advance"]]);
+  const g1 = await checkout(IA, IA_ADDR);
+  await modeCart(IA2, [[V.banana, 1, "advance"]]);
+  const g2 = await checkout(IA2, IA_ADDR2);
+  const [o1] = await childrenOf(g1.group_id), [o2] = await childrenOf(g2.group_id);
+  const alloc = (actor) => as(null, async () => (await one(`select public.allocate_incoming_inventory($1,$2) r`, [actor, V.banana])).r);
+  await rejects(alloc(U.cust), /Not authorized/);
+  await db.exec(`update public.inventory set quantity_on_hand = 2 where variant_id = '${V.banana}'`); // 2 arrive: not enough for the oldest (3)
+  assert.deepEqual(await alloc(U.admin), { allocated_lines: 0, allocated_quantity: 0, still_waiting: 2 }, "strict first-in, first-out: the newer booking of 1 does not jump the queue");
+  await db.exec(`update public.inventory set quantity_on_hand = 4 where variant_id = '${V.banana}'`);
+  assert.deepEqual(await alloc(U.admin), { allocated_lines: 2, allocated_quantity: 4, still_waiting: 0 });
+  assert.deepEqual(await alloc(U.admin), { allocated_lines: 0, allocated_quantity: 0, still_waiting: 0 }, "re-running allocates nothing twice");
+  assert.deepEqual(await stockOf(V.banana), { h: 4, r: 4 });
+  assert.equal((await linesOf(o1.id))[0].f, "allocated");
+  assert.equal((await one(`select count(*)::int n from public.audit_logs where action='booking_allocated' and entity_id in ($1,$2)`, [o1.id, o2.id])).n, 2);
+  await admin(o2.id, "cancelled", "test");
+  assert.deepEqual(await stockOf(V.banana), { h: 4, r: 3 }, "cancelling an allocated booking releases its stock");
+  await admin(o1.id, "cancelled", "test");
+  assert.deepEqual(await stockOf(V.banana), { h: 4, r: 0 });
+});
+
+test("IA 14-16: one Razorpay payment for the group; wrong amount, failure and duplicate events never mark it paid twice", async () => {
+  await setStock(V.banana, 5);
+  await modeCart(IA, [[V.banana, 1, "instant"], [V.t1k, 1, "advance"]]);
+  const g = await checkout(IA, IA_ADDR, { method: "razorpay" });
+  await rejects(groupPay(IA2, g.group_id, "order_GRPtest0001", g.total_paise), /Checkout not found/);
+  await rejects(groupPay(IA, g.group_id, "order_GRPtest0001", g.total_paise - 1), /does not match/);
+  assert.equal((await groupPay(IA, g.group_id, "order_GRPtest0001", g.total_paise)).razorpay_order_id, "order_GRPtest0001");
+  assert.deepEqual(await groupPay(IA, g.group_id, "order_GRPtest0002", g.total_paise), { razorpay_order_id: "order_GRPtest0001", reused: true });
+  assert.equal((await pay({ rzpOrder: "order_GRPtest0001", rzpPay: "pay_G1", amount: g.total_paise - 1, outcome: "captured", event: "evt_g_0" })).result, "amount_mismatch");
+  assert.equal((await pay({ rzpOrder: "order_GRPtest0001", rzpPay: "pay_G0", outcome: "failed", event: "evt_g_1", type: "payment.failed" })).result, "failed");
+  assert.deepEqual((await childrenOf(g.group_id)).map((k) => k.payment_status), ["failed", "failed"]);
+  const ok = await pay({ source: "verify", rzpOrder: "order_GRPtest0001", rzpPay: "pay_G1", amount: g.total_paise, outcome: "captured" });
+  assert.equal(ok.result, "paid");
+  assert.deepEqual((await childrenOf(g.group_id)).map((k) => k.payment_status), ["paid", "paid"], "both orders paid by one payment");
+  assert.equal((await pay({ rzpOrder: "order_GRPtest0001", rzpPay: "pay_G1", amount: g.total_paise, outcome: "captured", event: "evt_g_2" })).result, "already_paid");
+  assert.deepEqual(await pay({ rzpOrder: "order_GRPtest0001", rzpPay: "pay_G1", amount: g.total_paise, outcome: "captured", event: "evt_g_2" }), { duplicate: true });
+  assert.equal((await pay({ rzpOrder: "order_GRPtest0001", rzpPay: "pay_G0", outcome: "failed", event: "evt_g_3", type: "payment.failed" })).result, "ignored_paid");
+  assert.equal((await pay({ rzpOrder: "order_GRPtest0001", rzpPay: "pay_G9", amount: g.total_paise, outcome: "captured", event: "evt_g_4" })).result, "duplicate_payment_refund_required");
+  assert.deepEqual(await one(`select payment_status s, provider_payment_id p from public.checkout_groups where id=$1`, [g.group_id]), { s: "paid", p: "pay_G1" });
+  // 17: partial fulfilment — the Advance order is cancelled after payment; the refund is flagged and a partial refund recorded
+  const kids = await childrenOf(g.group_id);
+  assert.equal((await admin(kids[1].id, "cancelled", "out of season")).r.refund_required, true);
+  assert.equal((await admin(kids[0].id, "confirmed")).r.status, "confirmed", "the Instant order carries on");
+  assert.equal((await pay({ rzpOrder: "order_GRPtest0001", outcome: "refunded", refunded: kids[1].total_paise, event: "evt_g_5", type: "refund.processed" })).result, "partially_refunded");
+  await admin(kids[0].id, "cancelled", "test");
+});
+
+test("IA 18: an unpaid online checkout expires: both orders cancelled, stock released, items back in the basket with their modes", async () => {
+  await setStock(V.banana, 5);
+  await modeCart(IA2, [[V.banana, 2, "instant"], [V.t1k, 1, "advance"]]);
+  const g = await checkout(IA2, IA_ADDR2, { method: "razorpay" });
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 2 });
+  for (const k of await childrenOf(g.group_id))
+    assert.equal((await as(null, async () => (await one(`select public.expire_unpaid_online_order($1,$2) r`, [k.id, "Online payment not completed"])).r)).expired, true);
+  assert.deepEqual((await childrenOf(g.group_id)).map((k) => k.status), ["cancelled", "cancelled"]);
+  assert.deepEqual(await stockOf(V.banana), { h: 5, r: 0 });
+  assert.deepEqual((await basketOf(IA2)).map((r) => [r.variant_id, r.q, r.m]).sort(), [[V.t1k, 1, "advance"], [V.banana, 2, "instant"]].sort());
+  assert.equal((await one(`select payment_status s from public.checkout_groups where id=$1`, [g.group_id])).s, "cancelled");
+  await rejects(groupPay(IA2, g.group_id, "order_GRPexpired01", g.total_paise), /not waiting for an online payment/);
+});
+
+test("IA 19: customers see only their own checkout groups; nobody writes them directly; group functions are server-only", async () => {
+  const mine = await as(IA, async () => (await db.query(`select user_id from public.checkout_groups`)).rows, { role: "authenticated", now: NOW });
+  assert.ok(mine.length > 0 && mine.every((r) => r.user_id === IA));
+  await rejects(asUser(IA, `insert into public.checkout_groups(reference, user_id, idempotency_key, payment_method, total_paise) values ('x',$1,'k-12345678','cod',0)`, [IA]), /permission denied|row-level security/);
+  await rejects(asUser(IA, `update public.checkout_groups set payment_status='paid'`), /permission denied/);
+  for (const sig of ["public.create_checkout_group(uuid,uuid,uuid,text,text,uuid,date,uuid,date,integer,text,text)", "public.attach_razorpay_group(uuid,uuid,text,integer)", "public.allocate_incoming_inventory(uuid,uuid)"]) {
+    const p = await one(`select has_function_privilege('anon',$1,'execute') a, has_function_privilege('authenticated',$1,'execute') u, has_function_privilege('service_role',$1,'execute') s`, [sig]);
+    assert.deepEqual(p, { a: false, u: false, s: true }, sig);
+  }
+  const slots = await as(null, async () => (await db.query(`select slot_id, remaining from public.get_available_delivery_slots($1,'2026-12-02','same_day')`, [ZONE])).rows, { role: "anon", now: "2026-12-02 11:00+05:30" });
+  assert.equal(slots.length, 0, "today's Morning slot has ended by 11:00");
+  const later = await as(null, async () => (await db.query(`select slot_id, remaining from public.get_available_delivery_slots($1,'2026-12-09','advance')`, [ZONE])).rows, { role: "anon", now: IA_NOW });
+  assert.deepEqual(later.map((s) => s.slot_id), [SLOT]);
+});
+
+test("IA 20: older baskets keep working: lines without a mode use the single-order checkout; guest merge keeps modes apart", async () => {
+  await cartOf(IA, { [V.t1k]: 1 });
+  await rejects(checkout(IA, IA_ADDR), /Choose Instant or Advance/);
+  const legacy = await as(null, async () => (await one(`select public.create_order_from_cart_v3($1,$2,$3,null,'cod',null,'2026-12-04'::date,'advance',null,null) r`, [IA, IA_ADDR, ZONE])).r, { now: IA_NOW });
+  assert.ok(legacy.order_id);
+  assert.equal((await one(`select checkout_group_id g from public.orders where id=$1`, [legacy.order_id])).g, null);
+  await admin(legacy.order_id, "cancelled", "test");
+  await modeCart(IA, [[V.t1k, 2, "instant"]]);
+  const m = await as(IA, async () => (await one(`select public.merge_guest_cart($1,$2::jsonb) r`, ["merge-ia-0001", JSON.stringify([
+    { variant_id: V.t1k, quantity: 3, delivery_mode: "instant" }, { variant_id: V.t1k, quantity: 1, delivery_mode: "advance" }, { variant_id: V.banana, quantity: 50, delivery_mode: "instant" }])])).r, { role: "authenticated", now: IA_NOW });
+  assert.equal(m.applied, 2);
+  assert.equal(m.skipped[0].reason, "mode_not_available", "Instant beyond stock is skipped, the rest merges");
+  assert.deepEqual((await basketOf(IA)).map((r) => [r.q, r.m]), [[1, "advance"], [5, "instant"]]);
+});
+
+test("IA rollback: refuses while checkout groups exist; runs once they are gone and orders stay untouched", async () => {
+  const rb = readFileSync(path.join(here, "..", "rollback", "20261201100000_instant_advance_checkout_rollback.sql"), "utf8");
+  await db.exec("begin");
+  try { await rejects(db.exec(rb), /Rollback refused/); } finally { await db.exec("rollback"); }
+  const before = await one(`select (select count(*)::int from public.orders) o, (select count(*)::int from public.order_items) i`);
+  await db.exec("begin");
+  try {
+    await db.exec(`update public.orders set checkout_group_id = null; delete from public.checkout_groups;
+      update public.order_items set fulfilment_status = null where fulfilment_status in ('awaiting_procurement','allocated');
+      delete from public.cart_items where delivery_mode = 'advance';`);
+    await db.exec(rb);
+    assert.equal((await one(`select to_regclass('public.checkout_groups') t`)).t, null);
+    assert.equal((await one(`select count(*)::int n from information_schema.columns where table_name='cart_items' and column_name='delivery_mode'`)).n, 0);
     assert.deepEqual(await one(`select (select count(*)::int from public.orders) o, (select count(*)::int from public.order_items) i`), before);
   } finally { await db.exec("rollback"); }
 });

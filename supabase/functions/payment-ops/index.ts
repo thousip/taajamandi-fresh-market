@@ -1,4 +1,7 @@
 // payment-ops: Razorpay online payment for regular orders (launch build, 21 Nov 2026).
+// 1 Dec 2026: checkout groups (Instant + Advance in one basket) are paid with ONE Razorpay order for the group total:
+//   start / verify / abandon accept { group_id } instead of { order_id }; reconcile syncs each open group once.
+//   A child order of a group cannot be paid on its own.
 // Actions (all need a signed-in user; the gateway also checks the JWT):
 //   config     -> { online_enabled } (never returns secrets)
 //   start      -> creates (or reuses) the Razorpay order for the customer's own unpaid online order, for the total the
@@ -83,7 +86,7 @@ Deno.serve(async (req) => {
     };
     const ownOrder = async (orderId: unknown) => {
       if (typeof orderId !== "string" || !uuidRe.test(orderId)) return null;
-      const { data } = await db.from("orders").select("id,order_number,user_id,status,payment_method,payment_status,total_paise,placed_at")
+      const { data } = await db.from("orders").select("id,order_number,user_id,status,payment_method,payment_status,total_paise,placed_at,checkout_group_id")
         .eq("id", orderId).eq("user_id", user.id).maybeSingle();
       return data;
     };
@@ -114,9 +117,91 @@ Deno.serve(async (req) => {
       return { synced: true, paid: best.status === "captured", result: data };
     };
 
+    const ownGroup = async (groupId: unknown) => {
+      if (typeof groupId !== "string" || !uuidRe.test(groupId)) return null;
+      const { data } = await db.from("checkout_groups").select("id,reference,user_id,payment_method,payment_status,total_paise,provider_order_id")
+        .eq("id", groupId).eq("user_id", user.id).maybeSingle();
+      return data;
+    };
+    const groupChildren = async (groupId: string) => {
+      const { data } = await db.from("orders").select("id,status,payment_status").eq("checkout_group_id", groupId);
+      return data || [];
+    };
+    const groupPaymentStatus = async (groupId: string) => {
+      const { data } = await db.from("checkout_groups").select("payment_status").eq("id", groupId).maybeSingle();
+      return data?.payment_status as string | undefined;
+    };
+
+    if (body.group_id !== undefined) {
+      const group = await ownGroup(body.group_id);
+      if (!group) return reply({ error: "Checkout not found." }, 404);
+      if (group.payment_method !== "razorpay") return reply({ error: "This checkout is Cash on Delivery." }, 409);
+      const kids = await groupChildren(group.id);
+      const allPending = kids.length > 0 && kids.every((k: { status: string }) => k.status === "pending");
+
+      if (body.action === "start") {
+        if (group.payment_status === "paid") return reply({ success: true, already_paid: true });
+        if (!allPending || !["pending", "failed"].includes(group.payment_status)) {
+          return reply({ error: kids.every((k: { status: string }) => k.status === "cancelled")
+            ? "This checkout was cancelled because the payment was not completed. Your items are back in your basket."
+            : "This checkout is not waiting for payment." }, 409);
+        }
+        let rzpOrder = group.provider_order_id as string | null;
+        if (rzpOrder) {
+          const s = await syncFromRazorpay(rzpOrder, "reconcile");
+          if (s.paid) return reply({ success: true, already_paid: true });
+        } else {
+          const r = await razorpay("POST", "orders", keyId, keySecret, {
+            amount: group.total_paise, currency: "INR", receipt: String(group.reference).slice(0, 40),
+            notes: { checkout_group_id: group.id, reference: group.reference },
+          });
+          if (!r.ok || typeof r.data.id !== "string") {
+            console.error("razorpay order create failed", r.status, (r.data.error as { code?: string } | undefined)?.code);
+            for (const k of kids) await releaseUnpaid(k.id, "Online payment could not be started");
+            return reply({ error: "Online payment could not be started. Nothing was charged and your items are back in your basket. Please try again.", restored: true }, 502);
+          }
+          const { data: att, error: attErr } = await db.rpc("attach_razorpay_group", {
+            p_user_id: user.id, p_group_id: group.id, p_razorpay_order_id: r.data.id, p_amount_paise: group.total_paise,
+          });
+          if (attErr) return reply({ error: ["22023", "P0002"].includes(attErr.code ?? "") ? attErr.message : "Could not start the payment." }, 409);
+          rzpOrder = (att as { razorpay_order_id: string }).razorpay_order_id;
+        }
+        return reply({ success: true, key_id: keyId, razorpay_order_id: rzpOrder, amount: group.total_paise, currency: "INR", order_number: group.reference });
+      }
+
+      if (body.action === "abandon") {
+        if (group.payment_status === "paid") return reply({ success: true, paid: true });
+        if (!allPending || !["pending", "failed"].includes(group.payment_status)) return reply({ success: true, cancelled: false });
+        if (group.provider_order_id) {
+          const s = await syncFromRazorpay(group.provider_order_id, "reconcile");
+          if (!s.synced) return reply({ error: "Could not confirm the payment status with Razorpay. Your order will update automatically." }, 502);
+          if (s.paid) return reply({ success: true, paid: true });
+          if ((await groupPaymentStatus(group.id)) === "authorized") return reply({ success: true, cancelled: false, authorized: true });
+        }
+        for (const k of kids) await releaseUnpaid(k.id, "Online payment not completed");
+        return reply({ success: true, cancelled: true });
+      }
+
+      if (body.action === "verify") {
+        const rzpOrder = String(body.razorpay_order_id ?? ""), rzpPayment = String(body.razorpay_payment_id ?? "");
+        if (!group.provider_order_id || group.provider_order_id !== rzpOrder) return reply({ error: "This payment does not belong to this checkout." }, 409);
+        if (!(await verifyPaymentSignature(rzpOrder, rzpPayment, body.razorpay_signature ?? null, keySecret))) {
+          return reply({ error: "Payment could not be verified." }, 400);
+        }
+        const r = await razorpay("GET", `payments/${encodeURIComponent(rzpPayment)}`, keyId, keySecret);
+        if (!r.ok || r.data.order_id !== rzpOrder) return reply({ error: "Payment could not be confirmed with Razorpay yet. We will update your order automatically." }, 502);
+        const { data, error } = await apply("verify", rzpOrder, r.data);
+        if (error) return reply({ error: "Payment received but not yet recorded. We will update your order automatically." }, 500);
+        const result = (data as { result?: string; payment_status?: string }) ?? {};
+        return reply({ success: true, paid: result.payment_status === "paid", result: result.result, payment_status: result.payment_status });
+      }
+      return reply({ error: "Unknown payment action" }, 400);
+    }
+
     if (body.action === "start") {
       const order = await ownOrder(body.order_id);
       if (!order) return reply({ error: "Order not found." }, 404);
+      if (order.checkout_group_id) return reply({ error: "This order is paid together with its checkout.", group_id: order.checkout_group_id }, 409);
       if (order.payment_method !== "razorpay") return reply({ error: "This order is Cash on Delivery." }, 409);
       if (order.payment_status === "paid") return reply({ success: true, already_paid: true });
       if (order.status !== "pending" || !["pending", "failed"].includes(order.payment_status)) {
@@ -153,6 +238,7 @@ Deno.serve(async (req) => {
     if (body.action === "abandon") {
       const order = await ownOrder(body.order_id);
       if (!order) return reply({ error: "Order not found." }, 404);
+      if (order.checkout_group_id) return reply({ error: "This order is paid together with its checkout.", group_id: order.checkout_group_id }, 409);
       if (order.payment_method !== "razorpay") return reply({ error: "This order is Cash on Delivery." }, 409);
       if (order.payment_status === "paid") return reply({ success: true, paid: true });
       if (order.status !== "pending" || !["pending", "failed"].includes(order.payment_status)) return reply({ success: true, cancelled: false });
@@ -171,6 +257,7 @@ Deno.serve(async (req) => {
     if (body.action === "verify") {
       const order = await ownOrder(body.order_id);
       if (!order) return reply({ error: "Order not found." }, 404);
+      if (order.checkout_group_id) return reply({ error: "This order is paid together with its checkout.", group_id: order.checkout_group_id }, 409);
       const pay = await paymentRow(order.id);
       const rzpOrder = String(body.razorpay_order_id ?? ""), rzpPayment = String(body.razorpay_payment_id ?? "");
       if (!pay?.provider_order_id || pay.provider_order_id !== rzpOrder) return reply({ error: "This payment does not belong to this order." }, 409);
@@ -188,14 +275,20 @@ Deno.serve(async (req) => {
     if (body.action === "reconcile") {
       const { data: roleRows } = await db.from("user_roles").select("role").eq("user_id", user.id);
       if (!(roleRows || []).some((r: { role: string }) => ["admin", "manager"].includes(r.role))) return reply({ error: "You do not have permission" }, 403);
-      const { data: open } = await db.from("orders").select("id,order_number,placed_at,payment_status")
+      const { data: open } = await db.from("orders").select("id,order_number,placed_at,payment_status,checkout_group_id")
         .eq("payment_method", "razorpay").eq("status", "pending").in("payment_status", ["pending", "failed", "authorized"]).limit(50);
       const summary = { checked: 0, paid: 0, expired: 0, waiting: 0, errors: 0 };
+      const groupSync = new Map<string, { synced: boolean; paid?: boolean }>(); // one Razorpay lookup per checkout group
       for (const o of open || []) {
         summary.checked++;
-        const pay = await paymentRow(o.id);
-        if (pay?.provider_order_id) {
-          const s = await syncFromRazorpay(pay.provider_order_id, "reconcile");
+        let rzpOrder: string | null = null;
+        if (o.checkout_group_id) {
+          const { data: g } = await db.from("checkout_groups").select("provider_order_id").eq("id", o.checkout_group_id).maybeSingle();
+          rzpOrder = (g?.provider_order_id as string | null) ?? null;
+        } else rzpOrder = ((await paymentRow(o.id))?.provider_order_id as string | null) ?? null;
+        if (rzpOrder) {
+          let s = groupSync.get(rzpOrder);
+          if (!s) { s = await syncFromRazorpay(rzpOrder, "reconcile"); groupSync.set(rzpOrder, s); }
           if (!s.synced) { summary.errors++; continue; }
           if (s.paid) { summary.paid++; continue; }
         }

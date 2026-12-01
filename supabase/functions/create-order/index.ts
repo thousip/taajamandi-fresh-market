@@ -1,4 +1,7 @@
-// create-order (v8, launch build): optional coupon (create_order_from_cart_v3, validated on the server);
+// create-order (v9, 1 Dec 2026): "group" mode — a basket with Instant and Advance lines becomes one checkout group
+// (create_checkout_group: an Instant order for today and an Advance order, one delivery fee, one payment). Single-mode
+// requests are unchanged.
+// v8 (launch build): optional coupon (create_order_from_cart_v3, validated on the server);
 // v7: COD or online (Razorpay via payment-ops); v6: refuses a total the customer did not see.
 // v5 notes, unchanged: based on deployed v4; changes were limited to:
 //  * launch booking rules: before 2026-12-01 advance only with delivery on/after 2026-12-01;
@@ -105,7 +108,18 @@ Deno.serve(async (req) => {
       if (!onlineOk) return reply({ error: "Online payment is not available yet. Please choose Cash on Delivery." }, 400);
     }
     const paymentMethod = requested === "online" ? "razorpay" : "cod";
-    const scheduleError = bookingError(today(), b.delivery_type, b.requested_delivery_date);
+    const isGroup = b.mode === "group";
+    if (isGroup) {
+      const d = today();
+      if (d < DELIVERY_START) return reply({ error: "Deliveries start on 1 December 2026." }, 400);
+      if (b.advance_date != null && (!validDate(b.advance_date) || b.advance_date <= d))
+        return reply({ error: "Advance delivery must be scheduled for a future date." }, 400);
+      for (const s of [b.instant_slot_id, b.advance_slot_id])
+        if (s != null && !uuid.test(s)) return reply({ error: "Invalid delivery slot" }, 400);
+      if (typeof b.idempotency_key !== "string" || !/^[A-Za-z0-9_-]{8,80}$/.test(b.idempotency_key))
+        return reply({ error: "Invalid checkout request" }, 400);
+    }
+    const scheduleError = isGroup ? null : bookingError(today(), b.delivery_type, b.requested_delivery_date);
     if (scheduleError) return reply({ error: scheduleError }, 400);
 
     const db = createClient(url, secret, {
@@ -140,7 +154,22 @@ Deno.serve(async (req) => {
       Number.isInteger(b.expected_total_paise) && b.expected_total_paise >= 0 ? b.expected_total_paise : null;
     const coupon = typeof b.coupon_code === "string" && /^[A-Za-z0-9-]{3,30}$/.test(b.coupon_code.trim()) ? b.coupon_code.trim() : null;
     if (b.coupon_code && !coupon) return reply({ error: "Enter a valid coupon code." }, 400);
-    const { data: order, error } = await db.rpc("create_order_from_cart_v3", {
+    const { data: order, error } = isGroup
+      ? await db.rpc("create_checkout_group", {
+          p_user_id: user.id,
+          p_address_id: b.address_id,
+          p_delivery_zone_id: b.delivery_zone_id,
+          p_payment_method: paymentMethod,
+          p_customer_note: b.customer_note ?? null,
+          p_instant_slot_id: b.instant_slot_id ?? null,
+          p_instant_date: today(),
+          p_advance_slot_id: b.advance_slot_id ?? null,
+          p_advance_date: b.advance_date ?? null,
+          p_expected_total_paise: expected,
+          p_coupon_code: coupon,
+          p_idempotency_key: b.idempotency_key,
+        })
+      : await db.rpc("create_order_from_cart_v3", {
       p_user_id: user.id,
       p_address_id: b.address_id,
       p_delivery_zone_id: b.delivery_zone_id,
@@ -157,12 +186,12 @@ Deno.serve(async (req) => {
       const m = error.message || "";
       const safe = m.includes("cart is empty")
         ? "Your cart is empty"
-        : /delivery|Delivery|slot|minimum order|no longer available|Prices or offers changed|^Coupon |coupon code is not valid/.test(m)
+        : /delivery|Delivery|slot|minimum order|no longer available|Prices or offers changed|^Coupon |coupon code is not valid|out of stock|Only [0-9.]+ left|left for Instant|Choose Instant or Advance|Instant delivery is for today/.test(m)
           ? m
           : "Unable to place order. Please review your cart and try again.";
       return reply({ error: safe }, 409);
     }
-    return reply({ success: true, order }, 201);
+    return reply(isGroup ? { success: true, group: order } : { success: true, order }, 201);
   } catch (e) {
     console.error(e);
     return reply({ error: "Unexpected server error. Please try again." }, 500);

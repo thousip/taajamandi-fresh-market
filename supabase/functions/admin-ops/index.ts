@@ -31,6 +31,14 @@ Deno.serve(async(req:Request)=>{
    if(error)return reply({error:["22023","42501","P0002"].includes(error.code??"")?error.message:"Goods could not be received"},error.code==="42501"?403:409);
    return reply({success:true,result:data});
   }
+  if(body.action==="allocate_bookings"){
+   // 1 Dec 2026: gives available stock of one size to Advance bookings waiting for it, oldest first (strict order, never
+   // skips a booking, never allocates twice); every allocation is audited by allocate_incoming_inventory.
+   if(!uuid(body.variant_id))return reply({error:"Choose a size"},400);
+   const {data,error}=await admin.rpc("allocate_incoming_inventory",{p_actor_id:user.id,p_variant_id:body.variant_id});
+   if(error)return reply({error:["22023","42501","P0002"].includes(error.code??"")?error.message:"Stock could not be allocated"},error.code==="42501"?403:409);
+   return reply({success:true,result:data});
+  }
   if(body.action==="variant_availability"){
    // Phase 1D: admin/manager; reason required; the history row is written by a database trigger, the audit row by the function.
    if(!uuid(body.variant_id)||typeof body.available!=="boolean")return reply({error:"Choose a size and whether it is available"},400);
