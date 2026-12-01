@@ -148,6 +148,8 @@ before(async () => {
       throw new Error(`${name}: ${e.message}`);
     }
   }
+  // 2 Dec 2026: tests written before auto-confirmation run with it off; the AC tests switch it on.
+  await db.exec(`update public.store_settings set value = '{"value": false}' where key = 'auto_confirm_orders'`);
   await db.exec(`
     insert into auth.users(id) values ('${U.admin}'),('${U.cust}'),('${U.other}'),('${U.packer}'),('${U.rider}');
     insert into public.profiles(id, full_name) select id, 'Test ' || left(id::text, 4) from auth.users;
@@ -1753,9 +1755,202 @@ test("IA rollback: refuses while checkout groups exist; runs once they are gone 
     await db.exec(`update public.orders set checkout_group_id = null; delete from public.checkout_groups;
       update public.order_items set fulfilment_status = null where fulfilment_status in ('awaiting_procurement','allocated');
       delete from public.cart_items where delivery_mode = 'advance';`);
+    // newer migrations are rolled back first (2 Dec, then 1 Dec)
+    await db.exec(readFileSync(path.join(here, "..", "rollback", "20261202100000_auto_confirm_bargain_orders_rollback.sql"), "utf8"));
     await db.exec(rb);
     assert.equal((await one(`select to_regclass('public.checkout_groups') t`)).t, null);
     assert.equal((await one(`select count(*)::int n from information_schema.columns where table_name='cart_items' and column_name='delivery_mode'`)).n, 0);
+    assert.deepEqual(await one(`select (select count(*)::int from public.orders) o, (select count(*)::int from public.order_items) i`), before);
+  } finally { await db.exec("rollback"); }
+});
+
+// ---- 2 Dec 2026: auto-confirmation, Advance booking limits, prepaid bulk (bargain) orders, notification outbox -------
+const AC = "e0000000-0000-4000-8000-000000000031", AC2 = "e0000000-0000-4000-8000-000000000032";
+const AC_ADDR = id(420), AC_ADDR2 = id(421);
+const autoConfirm = (on) => db.exec(`update public.store_settings set value = '{"value": ${on}}' where key = 'auto_confirm_orders'`);
+const statusOf = async (oid) => one(`select status, payment_status from public.orders where id=$1`, [oid]);
+const outbox = async (entity) => (await db.query(`select event, status from public.notification_outbox where entity_id=$1 order by created_at, event`, [entity])).rows;
+const bargainSubmit = (user, kg, offer) => as(user, async () => (await one(`select public.submit_bargain_request($1,$2,$3,null) r`, [V.t1k, kg, offer])).r, { role: "authenticated", now: IA_NOW });
+const bargainAdmin = (bid, action, counter = null, expires = null, reason = null) =>
+  as(U.admin, async () => (await one(`select public.admin_respond_bargain($1,$2,$3,$4,$5) r`, [bid, action, counter, reason, expires])).r, { role: "authenticated", now: IA_NOW });
+const bargainOrder = (user, bid, addr, type = "advance", date = "2026-12-05") =>
+  as(null, async () => (await one(`select public.create_bargain_order($1,$2,$3,$4,$5,$6::date,null) r`, [user, bid, addr, ZONE, type, date])).r, { now: IA_NOW });
+
+test("AC setup: two customers; auto-confirmation on", async () => {
+  await db.exec(`insert into auth.users(id) values ('${AC}'),('${AC2}');
+    insert into public.profiles(id, full_name) values ('${AC}','AC One'),('${AC2}','AC Two');
+    insert into public.addresses(id, user_id, recipient_name, phone, address_line1, area, city, state, pincode, latitude, longitude)
+      values ('${AC_ADDR}','${AC}','AC','9000000031','31 Test St','Lingampally','Hyderabad','Telangana','',17.53,78.3056),
+             ('${AC_ADDR2}','${AC2}','AC2','9000000032','32 Test St','Lingampally','Hyderabad','Telangana','',17.53,78.3056);
+    update public.products set instant_delivery_enabled = true, next_day_delivery_enabled = true, bargain_enabled = true;
+    update public.store_settings set value = '{"value": true}' where key = 'bargain_enabled';`);
+  await autoConfirm(true);
+  await setStock(V.banana, 5);
+});
+
+test("AC 1: Instant COD with stock is confirmed automatically; the decision is audited and a dry-run notification recorded", async () => {
+  await modeCart(AC, [[V.banana, 2, "instant"]]);
+  const g = await checkout(AC, AC_ADDR);
+  const [o] = await childrenOf(g.group_id);
+  assert.equal((await statusOf(o.id)).status, "confirmed");
+  assert.equal((await one(`select count(*)::int n from public.audit_logs where action='order_auto_confirmed' and entity_id=$1`, [o.id])).n, 1);
+  assert.deepEqual(await outbox(o.id), [{ event: "order_confirmed", status: "dry_run" }]);
+  await admin(o.id, "cancelled", "test");
+});
+
+test("AC 2: Advance with stock is confirmed; Advance without stock waits (Awaiting stock) and is confirmed when stock is allocated", async () => {
+  await setStock(V.banana, 2);
+  await modeCart(AC, [[V.banana, 2, "advance"]]);
+  const [a] = await childrenOf((await checkout(AC, AC_ADDR)).group_id);
+  assert.equal((await statusOf(a.id)).status, "confirmed", "stock reserved, so confirmed");
+  await modeCart(AC2, [[V.banana, 3, "advance"]]);
+  const [b] = await childrenOf((await checkout(AC2, AC_ADDR2)).group_id);
+  assert.equal((await statusOf(b.id)).status, "pending", "nothing reserved: waits for stock, never confirmed on submission");
+  await db.exec(`update public.inventory set quantity_on_hand = 5 where variant_id = '${V.banana}'`);
+  await as(null, () => one(`select public.allocate_incoming_inventory($1,$2) r`, [U.admin, V.banana]));
+  assert.equal((await statusOf(b.id)).status, "confirmed", "confirmed once its stock was allocated");
+  for (const x of [a, b]) await admin(x.id, "cancelled", "test");
+});
+
+test("AC 3: online orders are never confirmed before a verified payment; the switch turns automation off", async () => {
+  await setStock(V.banana, 5);
+  await modeCart(AC, [[V.banana, 1, "instant"]]);
+  const g = await checkout(AC, AC_ADDR, { method: "razorpay" });
+  const [o] = await childrenOf(g.group_id);
+  assert.equal((await statusOf(o.id)).status, "pending");
+  await groupPay(AC, g.group_id, "order_ACtest00001", g.total_paise);
+  await pay({ rzpOrder: "order_ACtest00001", rzpPay: "pay_AC0", outcome: "failed", event: "evt_ac_0", type: "payment.failed" });
+  assert.equal((await statusOf(o.id)).status, "pending", "a failed payment confirms nothing");
+  await pay({ source: "verify", rzpOrder: "order_ACtest00001", rzpPay: "pay_AC1", amount: g.total_paise, outcome: "captured" });
+  assert.deepEqual(await statusOf(o.id), { status: "confirmed", payment_status: "paid" });
+  await admin(o.id, "cancelled", "test");
+  await autoConfirm(false);
+  await modeCart(AC, [[V.banana, 1, "instant"]]);
+  const [p] = await childrenOf((await checkout(AC, AC_ADDR)).group_id);
+  assert.equal((await statusOf(p.id)).status, "pending", "switch off: staff confirm by hand as before");
+  await admin(p.id, "cancelled", "test");
+  await autoConfirm(true);
+});
+
+test("AC 4: Advance booking limit — bookings beyond stock are capped per size; the limit counts open bookings only", async () => {
+  await setStock(V.banana, 0);
+  await db.exec(`update public.product_variants set advance_booking_limit = 4 where id = '${V.banana}'`);
+  await modeCart(AC, [[V.banana, 3, "advance"]]);
+  const [a] = await childrenOf((await checkout(AC, AC_ADDR)).group_id);
+  await modeCart(AC2, [[V.banana, 2, "advance"]]);
+  await rejects(checkout(AC2, AC_ADDR2), /Only 1 more of Banana \(1 dozen\) can be booked/);
+  await modeCart(AC2, [[V.banana, 1, "advance"]]);
+  const [b] = await childrenOf((await checkout(AC2, AC_ADDR2)).group_id);
+  await admin(a.id, "cancelled", "test");
+  await modeCart(AC, [[V.banana, 3, "advance"]]);
+  const [c] = await childrenOf((await checkout(AC, AC_ADDR)).group_id);
+  assert.ok(c.id, "a cancelled booking frees its place");
+  for (const x of [b, c]) await admin(x.id, "cancelled", "test");
+  await db.exec(`update public.product_variants set advance_booking_limit = null where id = '${V.banana}'`);
+});
+
+test("AC 5: bulk offer — accepted means Awaiting payment, not an order; customer notified (dry run)", async () => {
+  const req = await bargainSubmit(AC, 10, 30000);
+  assert.deepEqual((await outbox(req.id)).map((x) => x.event), ["bargain_submitted"]);
+  await bargainAdmin(req.id, "approve");
+  const b = await one(`select status, payment_due_at is not null due, order_id from public.bargain_requests where id=$1`, [req.id]);
+  assert.deepEqual(b, { status: "approved", due: true, order_id: null });
+  assert.equal((await one(`select count(*)::int n from public.orders where bargain_request_id=$1`, [req.id])).n, 0, "admin acceptance creates no order");
+  assert.deepEqual((await outbox(req.id)).map((x) => x.event).sort(), ["bargain_accepted", "bargain_submitted"]);
+  assert.ok((await outbox(req.id)).every((x) => x.status === "dry_run"), "nothing is sent");
+  globalThis.__acBid = req.id;
+});
+
+test("AC 6: bulk order is prepaid only, one per offer, and confirmed only after a verified payment", async () => {
+  const bid = globalThis.__acBid;
+  await rejects(bargainOrder(AC2, bid, AC_ADDR2), /Bulk offer not found/);
+  const o = await bargainOrder(AC, bid, AC_ADDR);
+  assert.equal(o.total_paise, 30000, "the negotiated price; delivery free above the area minimum");
+  const again = await bargainOrder(AC, bid, AC_ADDR);
+  assert.equal(again.order_id, o.order_id);
+  assert.equal(again.duplicate, true);
+  assert.deepEqual(await statusOf(o.order_id), { status: "pending", payment_status: "pending" });
+  await rejects(db.query(`update public.orders set payment_method='cod' where id=$1`, [o.order_id]), /orders_bargain_prepaid_only/);
+  await rejects(admin(o.order_id, "confirmed"), /waiting for its online payment/);
+  const q = await as(U.packer, async () => (await one(`select public.packer_queue() r`)).r, { role: "authenticated", now: NOW });
+  assert.ok(!(q || []).some((x) => x.id === o.order_id), "never sent to packing before payment");
+  await attach(AC, o.order_id, "order_ACbulk00001", o.total_paise);
+  assert.equal((await pay({ rzpOrder: "order_ACbulk00001", rzpPay: "pay_B1", amount: o.total_paise - 1, outcome: "captured", event: "evt_b_0" })).result, "amount_mismatch");
+  assert.equal((await statusOf(o.order_id)).status, "pending");
+  await pay({ source: "verify", rzpOrder: "order_ACbulk00001", rzpPay: "pay_B1", amount: o.total_paise, outcome: "captured" });
+  assert.deepEqual(await statusOf(o.order_id), { status: "confirmed", payment_status: "paid" });
+  assert.deepEqual(await pay({ rzpOrder: "order_ACbulk00001", rzpPay: "pay_B1", amount: o.total_paise, outcome: "captured", event: "evt_b_0" }), { duplicate: true });
+  assert.equal((await pay({ rzpOrder: "order_ACbulk00001", rzpPay: "pay_B2", amount: o.total_paise, outcome: "captured", event: "evt_b_1" })).result, "duplicate_payment_refund_required");
+  const ev = (await outbox(o.order_id)).map((x) => x.event).sort();
+  assert.deepEqual(ev, ["order_confirmed", "payment_confirmed"]);
+  await admin(o.order_id, "cancelled", "test");
+});
+
+test("AC 7: counter-offer accepted, then the payment window passes: offer expires, the unpaid order is cancelled and nothing enters the basket", async () => {
+  const req = await bargainSubmit(AC2, 6, 20000);
+  await bargainAdmin(req.id, "counter", 22000, "2026-12-03T00:00:00Z");
+  assert.deepEqual((await outbox(req.id)).map((x) => x.event).sort(), ["bargain_countered", "bargain_submitted"]);
+  await as(AC2, () => one(`select public.respond_bargain_request($1,'accept',null) r`, [req.id]), { role: "authenticated", now: IA_NOW });
+  const o = await bargainOrder(AC2, req.id, AC_ADDR2);
+  assert.equal(o.total_paise, 22000);
+  await db.query(`delete from public.cart_items where cart_id=(select id from public.carts where user_id=$1)`, [AC2]);
+  await db.query(`update public.bargain_requests set payment_due_at = now() - interval '1 minute' where id=$1`, [req.id]);
+  assert.deepEqual(await as(null, async () => (await one(`select public.expire_bargain_offers() r`)).r), { expired: 1 });
+  assert.equal((await statusOf(o.order_id)).status, "cancelled");
+  assert.equal((await one(`select status from public.bargain_requests where id=$1`, [req.id])).status, "expired");
+  assert.equal((await basketOf(AC2)).length, 0, "bulk items never go into the normal basket");
+  await rejects(bargainOrder(AC2, req.id, AC_ADDR2), /not waiting for payment/);
+});
+
+test("AC 8: a payment that arrives after the bulk order was cancelled is recorded and flagged for refund, never lost", async () => {
+  const req = await bargainSubmit(AC, 5, 18000);
+  await bargainAdmin(req.id, "approve");
+  const o = await bargainOrder(AC, req.id, AC_ADDR);
+  await attach(AC, o.order_id, "order_AClate00001", o.total_paise);
+  await as(null, () => one(`select public.expire_unpaid_online_order($1,'window passed') r`, [o.order_id]));
+  const late = await pay({ rzpOrder: "order_AClate00001", rzpPay: "pay_L1", amount: o.total_paise, outcome: "captured", event: "evt_late_1" });
+  assert.equal(late.result, "paid_after_cancellation_refund_required");
+  assert.deepEqual(await statusOf(o.order_id), { status: "cancelled", payment_status: "paid" });
+});
+
+test("AC 9: stock gone between acceptance and payment — Instant is refused (no charge); Advance books it as awaiting stock", async () => {
+  await db.exec(`update public.product_variants set track_stock = true where id = '${V.t1k}';
+    insert into public.inventory(variant_id, quantity_on_hand, quantity_reserved) values ('${V.t1k}', 0, 0)
+    on conflict (variant_id) do update set quantity_on_hand = 0, quantity_reserved = 0;`);
+  const req = await bargainSubmit(AC2, 5, 18000);
+  await bargainAdmin(req.id, "approve");
+  await rejects(bargainOrder(AC2, req.id, AC_ADDR2, "same_day", "2026-12-02"), /out of stock/);
+  assert.equal((await one(`select count(*)::int n from public.orders where bargain_request_id=$1`, [req.id])).n, 0, "nothing created, nothing to pay");
+  const o = await bargainOrder(AC2, req.id, AC_ADDR2, "advance", "2026-12-06");
+  assert.equal(o.fulfilment, "awaiting_procurement");
+  await admin(o.order_id, "cancelled", "test");
+  await db.exec(`update public.product_variants set track_stock = false where id = '${V.t1k}'`);
+});
+
+test("AC 10: customers cannot see or order another customer's offer; bulk and expiry functions are server-only; no client writes", async () => {
+  const req = await bargainSubmit(AC, 7, 25000);
+  const seen = await as(AC2, async () => (await db.query(`select id from public.bargain_requests where id=$1`, [req.id])).rows, { role: "authenticated", now: NOW });
+  assert.equal(seen.length, 0);
+  await rejects(bargainAdmin(req.id, "approve").then(() => as(AC2, () => one(`select public.admin_respond_bargain($1,'approve',null,null,null) r`, [req.id]), { role: "authenticated", now: IA_NOW })), /Admin access required/);
+  for (const sig of ["public.create_bargain_order(uuid,uuid,uuid,uuid,text,date,uuid)", "public.expire_bargain_offers()"]) {
+    const p = await one(`select has_function_privilege('anon',$1,'execute') a, has_function_privilege('authenticated',$1,'execute') u, has_function_privilege('service_role',$1,'execute') s`, [sig]);
+    assert.deepEqual(p, { a: false, u: false, s: true }, sig);
+  }
+  await rejects(asUser(AC, `insert into public.notification_outbox(event, entity_type, entity_id) values ('x','order',$1)`, [req.id]), /permission denied/);
+  await rejects(asUser(AC, `update public.bargain_requests set agreed_total_paise = 1 where id=$1`, [req.id]), /permission denied/);
+  await rejects(mustAffect(asUser(AC, `update public.product_variants set advance_booking_limit = 999 where id=$1 returning id`, [V.banana])), /row-level security|permission denied/);
+});
+
+test("AC rollback: refuses while bulk orders exist; once they are unlinked it runs and orders stay untouched", async () => {
+  const rb = readFileSync(path.join(here, "..", "rollback", "20261202100000_auto_confirm_bargain_orders_rollback.sql"), "utf8");
+  await db.exec("begin");
+  try { await rejects(db.exec(rb), /Rollback refused: bulk/); } finally { await db.exec("rollback"); }
+  const before = await one(`select (select count(*)::int from public.orders) o, (select count(*)::int from public.order_items) i`);
+  await db.exec("begin");
+  try {
+    await db.exec(`update public.bargain_requests set order_id = null; update public.orders set bargain_request_id = null;`);
+    await db.exec(rb);
+    assert.equal((await one(`select to_regclass('public.notification_outbox') t`)).t, null);
     assert.deepEqual(await one(`select (select count(*)::int from public.orders) o, (select count(*)::int from public.order_items) i`), before);
   } finally { await db.exec("rollback"); }
 });
