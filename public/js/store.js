@@ -82,22 +82,24 @@ function readGuestCart(){let raw=null;try{raw=localStorage.getItem(GUEST_CART_KE
 function restoreGuestCart(){const g=readGuestCart();cart={};for(const it of g.items){const k=cartKey(it.variant_id,it.delivery_mode);cart[k]={variant:currentVariant(it.variant_id),qty:Math.min(MAX_LINE_QTY,(cart[k]?.qty||0)+it.quantity),mode:it.delivery_mode};}if(g.invalid.length){notify(`${g.invalid.length===1?'One item':g.invalid.length+' items'} saved on this device could not be restored because the quantity was not valid. Please add ${g.invalid.length===1?'it':'them'} again.`);saveGuestCart();}}
 
 async function loadCatalogue(){
- const [cRes,pRes]=await Promise.all([
+ // Performance (2 Dec 2026): everything the first screen needs is requested in ONE parallel wave. Sizes and photos no
+ // longer wait for the product list (RLS already limits them to active products), and availability is read from the
+ // size's own is_available flag instead of a separate Edge Function call (it returned the same rows; ~2 s cold start).
+ const [cRes,pRes,vRes0,iRes0,sRes0,bRes0]=await Promise.all([
   supabase.from('categories').select('id,name,slug,description,image_url,sort_order').eq('is_active',true).order('sort_order'),
-  supabase.from('products').select('*').eq('is_active',true).order('sort_order')
+  supabase.from('products').select('*').eq('is_active',true).order('sort_order'),
+  supabase.from('product_variants').select('id,product_id,name,sku,quantity,unit,price_paise,compare_at_price_paise,is_default,is_active,is_available,sort_order').eq('is_active',true).order('sort_order'),
+  supabase.from('product_images').select('id,product_id,storage_path,alt_text,is_primary,sort_order').order('sort_order'),
+  supabase.rpc('catalogue_stock').then(r=>r,()=>({data:null})),
+  supabase.from('store_settings').select('key,value').eq('key','bargain_enabled').then(r=>r,()=>({data:null}))
  ]);
  if(cRes.error)console.warn('Categories:',cRes.error.message); if(pRes.error)console.warn('Products:',pRes.error.message);
- categories=cRes.data||[]; const base=pRes.data||[]; const ids=base.map(p=>p.id);
+ if(cRes.error&&pRes.error)throw new Error('Catalogue unavailable');
+ categories=cRes.data||[]; const base=pRes.data||[]; const ids=base.map(p=>p.id),idSet=new Set(ids);
  let variants=[],images=[];
  if(ids.length){
-  const [vRes,iRes,aRes,sRes,bRes]=await Promise.all([
-   supabase.from('product_variants').select('id,product_id,name,sku,quantity,unit,price_paise,compare_at_price_paise,is_default,is_active,sort_order').in('product_id',ids).eq('is_active',true).order('sort_order'),
-   supabase.from('product_images').select('id,product_id,storage_path,alt_text,is_primary,sort_order').in('product_id',ids).order('sort_order'),
-   supabase.functions.invoke('catalogue-availability'),
-   supabase.rpc('catalogue_stock').then(r=>r,()=>({data:null})),
-   supabase.from('store_settings').select('key,value').eq('key','bargain_enabled').then(r=>r,()=>({data:null}))
-  ]);
-  const availability=new Map((aRes.data?.availability||[]).map(x=>[x.variant_id,!!x.in_stock]));
+  const vRes={...vRes0,data:(vRes0.data||[]).filter(v=>idSet.has(v.product_id))},iRes={...iRes0,data:(iRes0.data||[]).filter(i=>idSet.has(i.product_id))},sRes=sRes0,bRes=bRes0;
+  const availability=new Map((vRes.data||[]).map(v=>[v.id,v.is_available!==false]));
   const stock=new Map((Array.isArray(sRes?.data)?sRes.data:[]).map(x=>[x.variant_id,x]));
   const bRow=(Array.isArray(bRes?.data)?bRes.data:[]).find(r=>r.key==='bargain_enabled');bargainGlobalOn=bRow?bRow.value?.value!==false:true;
   if(!vRes.error)variants=(vRes.data||[]).map(v=>{const st=stock.get(v.id),tracked=st?.track_stock===true,left=tracked?Number(st.available)||0:null;return {...v,available:availability.get(v.id)===true,in_stock:availability.get(v.id)===true&&!(tracked&&left<=0),track_stock:tracked,stock_left:left,low_stock:tracked&&st.low_stock===true};}); if(!iRes.error)images=iRes.data||[];
@@ -109,8 +111,10 @@ async function loadCatalogue(){
   const imageUrl=im?productImageUrl(supabase,im.storage_path):null;
   return {...p,catSlug:cat?.slug||'other',catName:cat?.name||'Other',variants:vs,imageUrl,icon:iconFor(p.name),price:defaultVariant(vs)?rupees(defaultVariant(vs).price_paise):null,mrp:defaultVariant(vs)?.compare_at_price_paise?rupees(defaultVariant(vs).compare_at_price_paise):null,unit:defaultVariant(vs)?.name||defaultVariant(vs)?.unit||''};
  });
- renderCategories();renderGrid();
+ renderCategories();renderGrid();hideSplash();
 }
+// Start-up screen: removed when the catalogue is on screen (or on failure/timeout); never waits for optional requests.
+function hideSplash(msg){const s=document.getElementById('appSplash');if(!s||s.classList.contains('done'))return;if(msg){const m=document.getElementById('appSplashMsg');if(m)m.textContent=msg;}s.classList.add('done');s.setAttribute('aria-hidden','true');setTimeout(()=>s.remove(),300);}
 // Category pages (Dec 2026 redesign): every category has its own page. Known categories keep short paths
 // (/vegetables …); any other category uses /category/<slug>. Milk and Meat are "Coming soon" only.
 const COMING_SOON=[{slug:'milk',name:'Milk',icon:'milk',note:'Fresh milk and dairy'},{slug:'meat',name:'Meat',icon:'meat',note:'Fresh chicken and mutton'}];

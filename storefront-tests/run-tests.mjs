@@ -165,6 +165,7 @@ const variant = (id, product_id, name, quantity, price_paise, is_default, sort_o
   compare_at_price_paise: null,
   is_default,
   is_active: true,
+  is_available: !OUT_OF_STOCK.has(id), // the size's own availability flag (read directly since 2 Dec 2026)
   sort_order,
 });
 function fixtures() {
@@ -2550,4 +2551,14 @@ test("bulk: an expired payment window shows no Pay button", async () => {
   await w.openMyBargains();
   await until(() => /Payment window closed/.test($("bargainsBody").textContent));
   assert.equal($("bargainsBody").querySelector(".primary-btn"), null);
+});
+
+// ---------------- Start-up screen and catalogue requests (2 Dec 2026) ----------------
+test("startup: the loading screen shows first and is removed once the catalogue is on screen; one catalogue wave, no availability Edge Function", async () => {
+  const { w, $, fake } = await boot({ now: IA_NOW });
+  await until(() => cardOf($, "Tomato"));
+  const s = $("appSplash");
+  assert.ok(!s || s.classList.contains("done"), "start-up screen cleared after the catalogue rendered");
+  assert.ok(!fake.invokes.some((i) => i.fn === "catalogue-availability"), "availability comes from the sizes themselves");
+  assert.equal(w.eval("currentVariant(" + JSON.stringify(V.b1k) + ").in_stock"), false, "a size the store marked unavailable is still out of stock");
 });

@@ -21,10 +21,15 @@ document.querySelectorAll('.overlay').forEach(o=>o.addEventListener('click',e=>{
 
 async function boot(){
  setTimeout(()=>{const l=$('catalogueLoading');if(l&&$('productGrid').getAttribute('aria-busy')==='true')l.textContent='Still loading — the store connection is slow right now. Please wait a moment…';},6000);
+ setTimeout(()=>hideSplash(),8000); // never block the page behind the start-up screen for long
  autoCheckServiceability();
- await loadCatalogue();await loadZones();restoreGuestCart();
+ // Performance (2 Dec 2026): zones and the saved session load at the same time as the catalogue (they do not need it);
+ // the basket still waits for the catalogue, because it is checked against current sizes and prices.
+ const zonesP=loadZones().catch(e=>console.warn('Delivery areas could not load',e));
+ const sessionP=supabase.auth.getSession();
+ await loadCatalogue();await zonesP;restoreGuestCart();
  try{await loadExtras();}catch(e){console.warn('Offers and membership could not load',e);}
- const {data:{session:initialSession}}=await supabase.auth.getSession();session=initialSession;
+ const {data:{session:initialSession}}=await sessionP;session=initialSession;
  if(session){await loadIdentity();try{await loadCustomerCart(true);}catch(e){console.warn('Cart load',e);}}
  refreshHeaderAddress();
  renderAcctBtn();renderCart();renderCartCount();
@@ -36,6 +41,6 @@ async function boot(){
  // them. Sign-in events load the basket once per account (loadCustomerCart is serialised and idempotent).
  supabase.auth.onAuthStateChange(async(_event,newSession)=>{const prevUser=session?.user?.id||null;session=newSession;if(_event==='TOKEN_REFRESHED'&&prevUser&&prevUser===newSession?.user?.id)return;loadCustomerExtras().catch(()=>{});if(session){if(prevUser&&prevUser!==session.user.id)resetCustomerCart();await loadIdentity();if(prevUser!==session.user.id)refreshHeaderAddress();try{await loadCustomerCart(true);}catch(e){console.warn(e);}}else if(_event==='SIGNED_OUT'){profile=null;roles=[];renderAcctBtn();resetCustomerCart();refreshHeaderAddress();renderGrid();renderCart();renderCartCount();}});
 }
-boot().catch(e=>{console.error(e);$('productGrid').removeAttribute('aria-busy');$('productGrid').innerHTML='<div class="empty" style="grid-column:1/-1">Could not connect to the store catalogue. Please refresh the page or contact support.</div>';});
+boot().catch(e=>{console.error(e);hideSplash();$('productGrid').removeAttribute('aria-busy');$('productGrid').innerHTML='<div class="empty" style="grid-column:1/-1">Could not connect to the store catalogue. <button type="button" class="ghost-btn" onclick="location.reload()">Try again</button></div>';});
 // PWA foundation: register the minimal service worker (navigations only; never caches prices, baskets or orders).
 if('serviceWorker' in navigator&&location.protocol==='https:'){window.addEventListener('load',()=>{navigator.serviceWorker.register('/sw.js').catch(e=>console.warn('Service worker not registered',e));});}

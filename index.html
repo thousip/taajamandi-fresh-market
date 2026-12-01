@@ -259,8 +259,21 @@ main{max-width:1080px;margin:0 auto;padding:0 1.1rem}
 </style>
 <!-- Dec 2026 redesign: TaajaMandi design system (forest, cream, lime) layered over the base styles above. -->
 <link rel="stylesheet" href="/css/storefront.css">
+<style>
+/* Full-page start-up screen (2 Dec 2026): shown at once, removed as soon as the catalogue is on screen (not when every
+   optional request has finished). No images, video or libraries; motion is switched off for reduced-motion users. */
+#appSplash{position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#F6F0E2;color:#1F3D2B;font:600 16px/1.4 Inter,system-ui,sans-serif;transition:opacity .25s ease}
+#appSplash.done{opacity:0;pointer-events:none}
+#appSplash .sp-word{font:700 30px/1 Fraunces,Georgia,serif;letter-spacing:-.01em}#appSplash .sp-word span{color:#B9791A}
+#appSplash .sp-basket{display:flex;gap:8px}#appSplash .sp-basket i{width:12px;height:12px;border-radius:50%;background:#1F3D2B;opacity:.25;animation:spPulse 1.2s ease-in-out infinite}
+#appSplash .sp-basket i:nth-child(2){background:#B9D84A;animation-delay:.15s}#appSplash .sp-basket i:nth-child(3){background:#B4412D;animation-delay:.3s}
+#appSplash .sp-msg{font-weight:500;color:#4B584E}
+@keyframes spPulse{0%,100%{opacity:.25;transform:translateY(0)}50%{opacity:1;transform:translateY(-6px)}}
+@media (prefers-reduced-motion:reduce){#appSplash .sp-basket i{animation:none;opacity:.8}#appSplash{transition:none}}
+</style>
 </head>
 <body>
+<div id="appSplash" role="status" aria-live="polite"><div class="sp-word">Taaja<span>Mandi</span></div><div class="sp-basket" aria-hidden="true"><i></i><i></i><i></i></div><div class="sp-msg" id="appSplashMsg">Preparing your fresh basket…</div></div>
 <svg class="icon-sprite" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden">
  <defs>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><path d="m20.5 20.5-4.2-4.2"/></symbol>
