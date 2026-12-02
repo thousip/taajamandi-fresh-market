@@ -12,6 +12,7 @@ Resume here in a fresh session. QA Supabase only: `tcdpbutitfrtunarhxhz`. Produc
 | 5 | Bulk payment UI (My bargains → Review and pay), admin bargain payment state + stock | Done | this commit |
 | 6 | Loading screen + performance audit + hot-path indexes (QA) | Done | 8caf3e6 |
 | 8 | Super Admin + Zone Admin (one per zone, own-zone orders/slots, price approval); migration on QA, admin-ops v31 | Done, on QA | this commit |
+| 9 | UI corrections: header, gift modal, gift checkout label, branded loader, one delivery zone (QA), admin-ops v32 | Done, on QA | this commit |
 | 7 | Docs in docs/: ZONE_INVENTORY_ARCHITECTURE, ADMIN_PERMISSION_MATRIX, BARGAIN_ORDER_ARCHITECTURE, PERFORMANCE_AUDIT, API_SETUP_GUIDE, QA_TEST_REPORT, NEXT_STEPS | Done | this commit |
 
 ## Migrations (QA, in order)
@@ -19,10 +20,11 @@ Resume here in a fresh session. QA Supabase only: `tcdpbutitfrtunarhxhz`. Produc
 - `20261202100000_auto_confirm_bargain_orders.sql` (rollback in `supabase/rollback/`; roll back 2 Dec before 1 Dec)
 - `20261202110000_hot_path_indexes.sql`
 - `20261203100000_zone_admins.sql` (rollback in `supabase/rollback/`; refuses while Zone Admins are assigned)
+- `20261204100000_merge_delivery_zones.sql` (function only; QA zones combined into "Main delivery zone")
 
 ## Tests (last run)
-- Database (PGlite): 94/94 — `SCHEMA_JSON=<schema export> PGLITE_DIR=<pglite folder> node --test supabase/tests/backend.test.mjs`
-- Storefront (jsdom): 130/130 — `node --test storefront-tests/run-tests.mjs`
+- Database (PGlite): 95/95 — `SCHEMA_JSON=<schema export> PGLITE_DIR=<pglite folder> node --test supabase/tests/backend.test.mjs`
+- Storefront (jsdom): 136/136 — `node --test storefront-tests/run-tests.mjs`
 - Others unchanged: policies+PWA 6, staff 10, env 8, Razorpay 10, SMS 8 (needs SW_DIR), notifications 3, vitest 30
 
 ## Blockers / needs the owner

@@ -84,12 +84,15 @@ async function renderProfile() {
   const m = typeof membership === 'undefined' ? null : membership;
   const member = m?.status === 'active' ? `<span class="member-pill">${ic('award')}${esc(m.plan_name || 'Member')}</span>` : '';
   const row = (icon, title, sub, action, extra = '') => `<button type="button" class="profile-row${extra}" onclick="${action}"><span class="pr-ic">${ic(icon)}</span><span class="pr-text"><b>${esc(title)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</span>${ic('chev-r', 'pr-chev')}</button>`;
+  const sa = typeof staffAccess === 'function' ? staffAccess() : {};
+  const staffRows = (sa.admin ? row('sliders', 'Admin', 'Orders, products, stock, delivery and settings', 'openAdmin()') : '') + (sa.zone ? row('sliders', 'Zone admin', "Your zone's orders, slots and price requests", 'openAdmin()') : '') + (sa.delivery ? row('truck', 'My deliveries', 'Orders assigned to you', 'openDeliveries()') : '');
   box.innerHTML = `<header class="profile-head"><span class="avatar" aria-hidden="true">${esc(initials)}</span><div class="ph-text"><h1 id="profileName">${esc(name)}</h1><div class="ph-meta">${email ? `<span>${esc(email)}</span>` : ''}${phone ? `<span>${esc(phone)}</span>` : ''}</div>${member}</div><button type="button" class="ghost-btn ph-edit" onclick="toggleProfileEdit()">${ic('pencil')}<span>Edit profile</span></button></header>
   <div id="profileEdit" ${profileEditing ? '' : 'hidden'}></div>
   <div class="profile-grid">
    <section class="profile-card" aria-labelledby="pcOrders"><h2 id="pcOrders">Shopping</h2>${row('receipt', 'My orders', 'Track, reorder or get help with an order', 'openOrders()')}${row('scale', 'My bargains', 'Bulk price offers and counter-offers', 'openMyBargains()')}${row('heart', 'Saved items', `${typeof favourites === 'undefined' ? 0 : favourites.size} saved`, "setCategory('fav')")}</section>
    <section class="profile-card" aria-labelledby="pcAddr"><h2 id="pcAddr">Saved addresses</h2><div id="profileAddresses" class="addr-list"><div class="sk-line w70"></div><div class="sk-line w40"></div></div><p class="muted small">New addresses are saved when you check out with your GPS location.</p></section>
    <section class="profile-card" aria-labelledby="pcMember"><h2 id="pcMember">Membership</h2>${row('award', 'Membership', accountMembershipText() || 'Free deliveries every week or month', 'openMembership()')}</section>
+   ${staffRows ? `<section class="profile-card staff-card" aria-labelledby="pcStaff"><h2 id="pcStaff">Staff tools</h2>${staffRows}</section>` : ''}
    <section class="profile-card" aria-labelledby="pcHelp"><h2 id="pcHelp">Help &amp; settings</h2>${row('chat', 'Customer support', 'Message us about an order or delivery', 'openSupport()')}${row('lock', 'Change password', email ? 'We email you a secure link' : 'Available for email accounts', 'sendPasswordChange()')}${row('logout', 'Sign out', '', 'signOut()', ' danger-row')}</section>
   </div>`;
   if (profileEditing) renderProfileEdit();
@@ -215,3 +218,40 @@ uiWatchDialogs();
 if (document.readyState === 'complete') uiReveal(); else window.addEventListener('load', uiReveal);
 
 Object.assign(window, { showView, showProfile, renderCategoryView, renderProfile, toggleProfileEdit, saveProfileEdit, sendPasswordChange, showToast, closeToast, quickAdd, uiNav, setCategory, openOrders });
+
+// ------------------------------------------------------------------ free gift added: branded modal (4 Dec 2026)
+// Replaces the browser alert. Purely presentational: the gift is already saved by set_cart_free_offer, and online
+// payment is still enforced by checkout and by the server.
+let giftModalReturnFocus = null;
+function showGiftModal() {
+  closeGiftModal(true);
+  giftModalReturnFocus = document.activeElement;
+  const sparks = Array.from({ length: 8 }, (_, i) => `<i class="gm-spark gm-s${i + 1}"></i>`).join('');
+  const el = document.createElement('div');
+  el.className = 'gift-modal';
+  el.id = 'giftModal';
+  el.innerHTML = `<div class="gm-card" role="dialog" aria-modal="true" aria-labelledby="gmTitle" aria-describedby="gmText">
+   <div class="gm-stage" aria-hidden="true">${sparks}
+    <span class="gm-logo"><svg viewBox="0 0 24 24"><use href="#i-leaf"/></svg></span>
+    <span class="gm-box"><span class="gm-lid"></span><span class="gm-body"></span><span class="gm-ribbon"></span></span>
+   </div>
+   <div class="gm-word">Taaja<span>Mandi</span></div>
+   <h2 id="gmTitle">Your free gift has been added!</h2>
+   <p id="gmText">Complete your order with online payment to receive your free gift.</p>
+   <button type="button" class="primary-btn gm-ok" id="gmOk">Continue shopping</button>
+  </div>`;
+  el.addEventListener('click', (e) => { if (e.target === el) closeGiftModal(); });
+  el.addEventListener('keydown', (e) => { if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); if (e.key === 'Escape') closeGiftModal(); else $('gmOk')?.focus(); } });
+  document.body.appendChild(el);
+  $('gmOk').addEventListener('click', () => closeGiftModal());
+  requestAnimationFrame(() => { el.classList.add('open'); $('gmOk')?.focus(); });
+}
+function closeGiftModal(now = false) {
+  const el = $('giftModal'); if (!el) return;
+  el.removeAttribute('id');
+  if (now) { el.remove(); return; }
+  el.classList.remove('open'); el.classList.add('closing');
+  setTimeout(() => el.remove(), 260);
+  try { giftModalReturnFocus?.focus?.(); } catch (e) { /* element may be gone */ }
+}
+Object.assign(window, { showGiftModal, closeGiftModal, staffAccess });

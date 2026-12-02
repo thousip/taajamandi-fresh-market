@@ -635,3 +635,60 @@ async function decidePriceChange(id, approve) {
 }
 Object.assign(ADMIN_EXTRA_TABS, { zoneorders: adminZoneOrders, zoneslots: adminZoneSlots, zoneprices: adminZonePrices, zoneadmins: adminZoneAdmins });
 Object.assign(window, { openZoneAdmin, setZoneAdminZone, setZoneOrderFilter, zoneUpdateOrderStatus, zoneAddSlot, zoneSaveSlot, zoneToggleSlot, zoneSubmitPrice, assignZoneAdmin, removeZoneAdmin, decidePriceChange });
+
+// ---- 4 Dec 2026: one delivery zone with several areas ----------------------------------------------------------------
+// Areas are descriptive names inside the zone. They never decide who can order: serviceability still comes only from
+// the existing GPS check (rules.js and create-order). No map boundary exists yet, and none is activated here.
+function deliveryZoneCardHtml(zonesAll) {
+  const active = zonesAll.filter((z) => z.is_active), inactive = zonesAll.filter((z) => !z.is_active);
+  const superAdmin = roles.includes('admin');
+  const combine = active.length > 1 ? `<div class="msg err">${active.length} zones are switched on: ${esc(active.map((z) => z.name).join(', '))}. Today all of these are areas of one zone.</div>${superAdmin ? `<div class="admin-form"><div class="form-field"><label for="zoneKeep">Zone to keep</label><select id="zoneKeep">${active.map((z) => `<option value="${z.id}">${esc(z.name)}</option>`).join('')}</select></div><div class="form-field"><label for="zoneKeepName">Zone name</label><input id="zoneKeepName" maxlength="80" placeholder="e.g. Lingampally zone"></div></div><button class="small-btn primary-btn" type="button" onclick="combineZones()">Combine into one zone</button><p class="inline-note">The kept zone gets every area name. The others are switched off, not deleted, so past orders keep their details. Fees must already be the same.</p>` : '<p class="inline-note">A Super Admin can combine them into one zone.</p>'}` : '';
+  const zoneHtml = (z) => {
+    const areas = (z.areas || []).filter(Boolean);
+    return `<div class="zone-edit" data-zone="${z.id}"><div class="form-field"><label for="zn-${z.id}">Zone name</label><div class="zone-row"><input id="zn-${z.id}" value="${esc(z.name)}" maxlength="80"><button class="small-btn" type="button" onclick="saveZoneName('${z.id}')">Save name</button></div></div>
+      <div class="form-field"><label>Areas in this zone (${areas.length})</label><div class="zone-chips">${areas.map((a, i) => `<span class="zone-chip">${esc(a)}<button type="button" aria-label="Remove ${esc(a)}" onclick="zoneRemoveArea('${z.id}',${i})">×</button></span>`).join('') || '<span class="muted">No areas yet.</span>'}</div><div class="zone-row"><input id="zna-${z.id}" maxlength="60" placeholder="Add an area, e.g. BHEL"><button class="small-btn" type="button" onclick="zoneAddArea('${z.id}')">Add area</button></div></div>
+      <div class="muted small">Delivery fee ${fmt(rupees(z.delivery_fee_paise))}${z.free_delivery_min_paise != null ? ` · free on orders of ${fmt(rupees(z.free_delivery_min_paise))} or more` : ''} · minimum order ${fmt(rupees(z.minimum_order_paise))}</div>
+      <div class="boundary-box"><b>Map boundary: not set up yet</b><p>Area names describe the zone; they do not make an address deliverable. Until you draw a boundary, orders are accepted only inside the existing GPS delivery limit (${TAAJA_RADIUS_M / 1000} km around the store), exactly as today.</p><button class="small-btn" type="button" disabled title="Coming later">Draw boundary on map (coming later)</button></div></div>`;
+  };
+  return `<div class="admin-card" id="zoneCard"><h3>Delivery zone</h3>${combine}${active.map(zoneHtml).join('') || '<div class="empty">No delivery zone is switched on.</div>'}${inactive.length ? `<details class="zone-off"><summary>Switched-off zones (${inactive.length})</summary>${inactive.map((z) => `<div class="cart-line"><div class="info"><div class="n">${esc(z.name)}</div><div class="p">${esc((z.areas || []).join(', '))} · fee ${fmt(rupees(z.delivery_fee_paise))}</div></div><button class="small-btn" type="button" onclick="toggleZone('${z.id}',true)">Activate</button></div>`).join('')}</details>` : ''}</div>`;
+}
+async function zoneAreasOf(id) {
+  const { data, error } = await supabase.from('delivery_zones').select('areas').eq('id', id).single();
+  if (error) { notify('The zone could not be loaded.'); return null; }
+  return (data.areas || []).filter(Boolean);
+}
+async function saveZoneAreas(id, areas, okMsg) {
+  const { data, error } = await supabase.from('delivery_zones').update({ areas, updated_at: new Date().toISOString() }).eq('id', id).select('id');
+  if (error || !data?.length) { notify('The areas could not be saved.'); return; }
+  await loadZones(); notify(okMsg); await loadAdminTab('settings');
+}
+async function zoneAddArea(id) {
+  const name = ($('zna-' + id)?.value || '').trim().replace(/\s+/g, ' ');
+  if (name.length < 2 || name.length > 60) { notify('Enter an area name (2 to 60 characters).'); return; }
+  const areas = await zoneAreasOf(id); if (!areas) return;
+  if (areas.some((a) => a.toLowerCase() === name.toLowerCase())) { notify('That area is already in this zone.'); return; }
+  await saveZoneAreas(id, [...areas, name], `${name} added to the zone.`);
+}
+async function zoneRemoveArea(id, index) {
+  const areas = await zoneAreasOf(id); if (!areas || !areas[index]) return;
+  if (areas.length === 1) { notify('Keep at least one area in the zone.'); return; }
+  if (!confirm(`Remove ${areas[index]} from this zone's area list? This does not change who can order; the GPS check decides that.`)) return;
+  const name = areas[index];
+  await saveZoneAreas(id, areas.filter((_, i) => i !== index), `${name} removed.`);
+}
+async function saveZoneName(id) {
+  const name = ($('zn-' + id)?.value || '').trim().replace(/\s+/g, ' ');
+  if (name.length < 2 || name.length > 80) { notify('Enter a zone name (2 to 80 characters).'); return; }
+  const { data, error } = await supabase.from('delivery_zones').update({ name, updated_at: new Date().toISOString() }).eq('id', id).select('id');
+  if (error || !data?.length) { notify('The zone name could not be saved.'); return; }
+  await loadZones(); notify('Zone name saved.'); await loadAdminTab('settings');
+}
+async function combineZones() {
+  const keep = $('zoneKeep')?.value, name = ($('zoneKeepName')?.value || '').trim();
+  if (!keep) return;
+  if (!confirm('Combine all switched-on zones into the chosen one? The others are switched off (not deleted). Fees, orders and the GPS delivery check do not change.')) return;
+  const { data, error } = await invokeOps('admin-ops', { action: 'merge_delivery_zones', zone_id: keep, name });
+  if (error || !data?.success) { notify(data?.error || 'The zones could not be combined.'); return; }
+  await loadZones(); notify(`Done: one zone with ${(data.result?.areas || []).length} areas.`); await loadAdminTab('settings');
+}
+Object.assign(window, { zoneAddArea, zoneRemoveArea, saveZoneName, combineZones });

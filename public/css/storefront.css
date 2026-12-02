@@ -113,6 +113,7 @@ section { scroll-margin-top: 140px; }
 .bn-count { position: absolute; top: 4px; left: calc(50% + 6px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--forest); color: #fff; font: 700 .68rem/18px var(--f-text); }
 body { padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px)); }
 .wa-float { bottom: calc(80px + env(safe-area-inset-bottom, 0px)); }
+@media (max-width: 767px) { .site-header .header-actions { display: none; } .site-header .brand { padding: 4px 0; } }
 @media (min-width: 768px) { .bottom-nav { display: none; } body { padding-bottom: env(safe-area-inset-bottom, 0px); } .wa-float { bottom: 20px; } }
 .wa-float { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 10px 16px; border-radius: 999px; background: var(--forest); color: #fff; font: 600 .9rem/1 var(--f-text); box-shadow: var(--sh-2); }
 .wa-float .ic { width: 18px; height: 18px; }
@@ -529,3 +530,46 @@ body.no-scroll { overflow: hidden; }
 .cat-tile.cat-instant .cat-name::after { content: " · today"; color: var(--lime-ink); font-weight: 600; }
 .group-ref { margin-top: 4px; }
 .admin-mode-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+
+/* ---------- free gift added: branded modal (4 Dec 2026) ---------- */
+.gift-modal { position: fixed; inset: 0; z-index: 9000; display: grid; place-items: center; padding: 20px; background: rgba(20, 42, 29, 0); transition: background var(--t-slow) var(--ease); }
+.gift-modal.open { background: rgba(20, 42, 29, .55); }
+.gm-card { position: relative; width: min(360px, 100%); padding: 26px 22px 20px; border-radius: 22px; background: linear-gradient(180deg, var(--paper) 0%, var(--cream) 100%); box-shadow: 0 24px 60px -18px rgba(20, 42, 29, .55); text-align: center; color: var(--ink); opacity: 0; transform: translateY(24px) scale(.92); transition: opacity var(--t-slow) var(--ease), transform var(--t-slow) var(--ease); }
+.gift-modal.open .gm-card { opacity: 1; transform: none; }
+.gift-modal.closing .gm-card { opacity: 0; transform: translateY(12px) scale(.96); transition-duration: 220ms; }
+.gm-stage { position: relative; height: 132px; margin: 0 auto 6px; width: 180px; }
+.gm-logo { position: absolute; left: 50%; top: 4px; display: grid; place-items: center; width: 58px; height: 58px; margin-left: -29px; border-radius: 50%; background: var(--forest); color: var(--lime); box-shadow: 0 8px 18px -8px rgba(20, 42, 29, .7); animation: gmBounce 1.6s var(--ease) .35s infinite; z-index: 2; }
+.gm-logo svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.gm-box { position: absolute; left: 50%; bottom: 6px; width: 84px; height: 56px; margin-left: -42px; }
+.gm-body { position: absolute; inset: 14px 6px 0; border-radius: 6px 6px 10px 10px; background: var(--forest-700); }
+.gm-lid { position: absolute; left: 0; right: 0; top: 2px; height: 16px; border-radius: 6px; background: var(--forest); transform-origin: 12% 100%; animation: gmLid .7s var(--ease) .15s both; }
+.gm-ribbon { position: absolute; left: 50%; top: 2px; bottom: 0; width: 12px; margin-left: -6px; background: var(--lime); border-radius: 3px; }
+.gm-spark { position: absolute; left: 50%; top: 60%; width: 7px; height: 7px; border-radius: 50%; background: var(--lime); opacity: 0; animation: gmSpark 1.8s ease-out infinite; }
+.gm-spark:nth-child(even) { background: var(--turmeric); width: 5px; height: 5px; }
+.gm-s1 { --dx: -70px; --dy: -60px; animation-delay: .3s; } .gm-s2 { --dx: 66px; --dy: -54px; animation-delay: .45s; }
+.gm-s3 { --dx: -52px; --dy: -92px; animation-delay: .6s; } .gm-s4 { --dx: 48px; --dy: -96px; animation-delay: .75s; }
+.gm-s5 { --dx: -86px; --dy: -20px; animation-delay: .9s; } .gm-s6 { --dx: 84px; --dy: -14px; animation-delay: 1.05s; }
+.gm-s7 { --dx: -24px; --dy: -110px; animation-delay: 1.2s; } .gm-s8 { --dx: 26px; --dy: -108px; animation-delay: 1.35s; }
+.gm-word { font: 700 1.05rem/1 var(--f-display); color: var(--forest); letter-spacing: -.01em; }
+.gm-word span { color: var(--turmeric); }
+.gm-card h2 { margin: 10px 0 6px; font: 700 1.3rem/1.25 var(--f-display); color: var(--forest-900); }
+.gm-card p { margin: 0 auto; max-width: 290px; color: var(--ink-2); font-size: .95rem; line-height: 1.45; }
+.gm-ok { margin-top: 18px; border-radius: 14px; transition: transform var(--t-fast) var(--ease); }
+.gm-ok:active { transform: scale(.97); }
+@keyframes gmBounce { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-10px); } 60% { transform: translateY(-4px); } }
+@keyframes gmLid { 0% { transform: translateY(18px) rotate(0); } 55% { transform: translateY(-10px) rotate(-14deg); } 100% { transform: translateY(-2px) rotate(-8deg); } }
+@keyframes gmSpark { 0% { opacity: 0; transform: translate(-50%, 0) scale(.4); } 25% { opacity: 1; } 100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), var(--dy)) scale(1); } }
+@media (prefers-reduced-motion: reduce) { .gm-logo, .gm-lid, .gm-spark { animation: none; } .gm-spark { opacity: .6; transform: translate(calc(-50% + var(--dx)), var(--dy)); } .gm-card, .gift-modal { transition: none; } }
+
+/* ---------- admin: one delivery zone with areas (4 Dec 2026) ---------- */
+.zone-edit { display: grid; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+.zone-edit:first-of-type { border-top: 0; }
+.zone-row { display: flex; gap: 8px; align-items: center; }
+.zone-row input { flex: 1; min-width: 0; }
+.zone-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.zone-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 4px 4px 10px; border-radius: 999px; background: var(--forest-100); color: var(--forest-900); font: 500 .85rem/1.2 var(--f-text); }
+.zone-chip button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: var(--forest); font-size: 1rem; }
+.zone-chip button:hover { background: rgba(31, 61, 43, .12); }
+.boundary-box { padding: 12px; border: 1px dashed var(--line-2); border-radius: var(--r); background: var(--surface-alt); }
+.boundary-box p { margin: 4px 0 8px; color: var(--ink-2); font-size: .88rem; }
+.zone-off summary { cursor: pointer; padding: 8px 0; font-weight: 600; color: var(--ink-2); }

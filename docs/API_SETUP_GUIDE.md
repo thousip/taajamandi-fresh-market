@@ -27,5 +27,6 @@
   - `20261202100000_auto_confirm_bargain_orders`
   - `20261202110000_hot_path_indexes`
   - `20261203100000_zone_admins`
+  - `20261204100000_merge_delivery_zones`
 - **Rollbacks** are in `supabase/rollback/`. Run them newest first.
-- **Edge Functions:** `create-order` v10, `payment-ops` v29, `admin-ops` v31.
+- **Edge Functions:** `create-order` v10, `payment-ops` v29, `admin-ops` v32.

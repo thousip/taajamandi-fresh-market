@@ -5,8 +5,8 @@ Branch `feature/instant-advance-delivery`. QA Supabase only. Production unchange
 ## Automated suites (all executed on 2 Dec 2026)
 | Suite | Passed | Failed |
 |---|---|---|
-| Database (PGlite: all migrations + rollbacks) | 94 | 0 |
-| Storefront (jsdom) | 130 | 0 |
+| Database (PGlite: all migrations + rollbacks) | 95 | 0 |
+| Storefront (jsdom) | 136 | 0 |
 | Policies + PWA | 6 | 0 |
 | Staff app | 10 | 0 |
 | env-config | 8 | 0 |
@@ -14,7 +14,7 @@ Branch `feature/instant-advance-delivery`. QA Supabase only. Production unchange
 | Notification placeholder | 3 | 0 |
 | SMS hook (mocked) | 8 | 0 |
 | vitest | 30 | 0 |
-| **Total** | **299** | **0** |
+| **Total** | **306** | **0** |
 
 ## Coverage of the requested scenarios
 | Area | Scenario | Result |
@@ -41,12 +41,13 @@ Branch `feature/instant-advance-delivery`. QA Supabase only. Production unchange
 | Zone Admin | Price request → Super Admin approval; stale approval refused; managers cannot approve (ZA 5) | Pass |
 | Zone Admin | Rollback refuses while assignments exist; leaves orders, slots and prices untouched (ZA rollback) | Pass |
 | Zone Admin | Screens: zone-only tabs and orders, slot and price forms, Super Admin assign/approve, no tab for managers (3 storefront tests) | Pass |
+| UI (4 Dec) | Clean header and staff tools in Account; gift modal (no alert); gift checkout says Continue to payment; branded loader with Try again; one delivery zone with areas (see UI_CORRECTIONS_2026-12-04.md) | Pass |
 | Payment | Real Razorpay test-mode payment | **Skipped by the owner (2 Dec 2026).** Not run. Payment verification logic is covered by the offline tests above; a real test-mode payment must still be run before online payments go live |
 
 ## Executed on QA (not only offline)
 - Three migrations applied. Function grants checked.
 - `create_checkout_group` smoke test inside a rolled-back transaction; nothing kept, verified afterwards.
-- Edge Functions deployed: `create-order` v10, `payment-ops` v29, `admin-ops` v31. Unauthenticated calls return 401.
+- Edge Functions deployed: `create-order` v10, `payment-ops` v29, `admin-ops` v32. Unauthenticated calls return 401.
 - Zone Admin migration applied (3 Dec); function grants checked (server-only); security advisor shows no new warnings; no Zone Admin assigned.
 - Browser checks on the local QA build: Instant tile first, `/instant` page, delivery selector, separate Instant and Advance lines, grouped basket. One QA account's basket was briefly used and restored to empty.
 - Performance measurements: see PERFORMANCE_AUDIT.md.

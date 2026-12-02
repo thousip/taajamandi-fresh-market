@@ -221,7 +221,7 @@ function toggleFreeOfferList() { freeOfferListOpen = !freeOfferListOpen; renderC
 async function chooseFreeOffer(id) {
   const { data, error } = await supabase.rpc('set_cart_free_offer', { p_offer_id: id });
   if (error) { notify(error.message || 'This free item could not be added.'); return; }
-  cartFreeOfferId = data?.free_offer_id || null; freeOfferListOpen = false; renderCart(); notify('Free item added. Pay online to receive it.');
+  cartFreeOfferId = data?.free_offer_id || null; freeOfferListOpen = false; renderCart(); if (typeof showGiftModal === 'function') showGiftModal(); else notify('Your free gift has been added! Complete your order with online payment to receive it.');
 }
 async function removeFreeOffer() {
   const { error } = await supabase.rpc('set_cart_free_offer', { p_offer_id: null });

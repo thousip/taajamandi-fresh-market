@@ -2099,3 +2099,41 @@ test("ZA rollback: refuses while Zone Admins exist; once removed it runs, and or
     await rejects(zaStatus(ZA1, ZA_ORDER_B, "processing"), /Not authorized/);
   } finally { await db.exec("rollback"); }
 });
+
+// ---- 4 Dec 2026: one delivery zone with several areas (combine active zones) ------------------------------------
+const ZM = { a: id(240), b: id(241), c: id(242), off: id(243) };
+const merge = (actor, target, name = null) => as(null, async () => (await one(`select public.admin_merge_delivery_zones($1,$2,$3) r`, [actor, target, name])).r);
+test("zones: a Super Admin combines the active zones into one zone with all areas; others switched off; orders untouched", async () => {
+  await db.query(`update public.delivery_zones set is_active = false`);
+  await db.exec(`delete from public.zone_admins;
+    insert into public.delivery_zones(id, name, areas, delivery_fee_paise, free_delivery_min_paise, minimum_order_paise, is_active) values
+      ('${ZM.a}','Beeramguda',array['Beeramguda'],3000,24900,0,true),('${ZM.b}','RC Puram',array['RC Puram'],3000,24900,0,true),
+      ('${ZM.c}','MIG / Old Lingampally',array['MIG','Old Lingampally','beeramguda'],3000,24900,0,true),('${ZM.off}','Gachibowli',array['Gachibowli'],0,null,0,false);`);
+  const orders = await one(`select count(*)::int n, string_agg(id::text || delivery_zone_id::text, ',' order by id) s from public.orders`);
+  await rejects(merge(ZA_MGR, ZM.a), /Only a Super Admin/);
+  await rejects(merge(ZA1, ZM.a), /Only a Super Admin/);
+  await rejects(merge(U.admin, ZM.off), /active zone/);
+  await rejects(asUser(U.admin, `select public.admin_merge_delivery_zones($1,$2,null)`, [U.admin, ZM.a]), /permission denied/);
+  // a different fee blocks the merge and changes nothing
+  await db.query(`update public.delivery_zones set delivery_fee_paise = 2000 where id=$1`, [ZM.b]);
+  await rejects(merge(U.admin, ZM.a), /different delivery fee/);
+  assert.equal((await one(`select count(*)::int n from public.delivery_zones where is_active`)).n, 3);
+  await db.query(`update public.delivery_zones set delivery_fee_paise = 3000 where id=$1`, [ZM.b]);
+  // an active slot on another zone blocks it too
+  await db.query(`insert into public.delivery_slots(id, zone_id, label, starts_at, ends_at, max_orders, is_active) values ($1,$2,'Eve','16:00','19:00',5,true)`, [id(340), ZM.b]);
+  await rejects(merge(U.admin, ZM.a), /active delivery slots/);
+  await db.query(`update public.delivery_slots set is_active = false where id=$1`, [id(340)]);
+  const r = await merge(U.admin, ZM.a, "Main delivery zone");
+  assert.equal(r.switched_off, 2);
+  const z = await one(`select name, areas, is_active, delivery_fee_paise, free_delivery_min_paise from public.delivery_zones where id=$1`, [ZM.a]);
+  assert.equal(z.name, "Main delivery zone");
+  assert.deepEqual(z.areas, ["Beeramguda", "MIG", "Old Lingampally", "RC Puram"], "every area kept once, nothing invented");
+  assert.equal(z.is_active, true);
+  assert.equal(z.delivery_fee_paise, 3000);
+  assert.deepEqual((await db.query(`select id from public.delivery_zones where is_active`)).rows.map((x) => x.id), [ZM.a], "one active zone");
+  assert.equal((await one(`select is_active from public.delivery_zones where id=$1`, [ZM.b])).is_active, false, "switched off, not deleted");
+  assert.deepEqual(await one(`select count(*)::int n, string_agg(id::text || delivery_zone_id::text, ',' order by id) s from public.orders`), orders, "orders untouched");
+  const log = await one(`select metadata from public.audit_logs where action='delivery_zones_combined' order by created_at desc limit 1`);
+  assert.deepEqual(log.metadata.switched_off_zone_names.sort(), ["MIG / Old Lingampally", "RC Puram"]);
+  assert.equal((await merge(U.admin, ZM.a)).switched_off, 0, "running it again changes nothing");
+});

@@ -41,7 +41,16 @@ Deno.serve(async(req:Request)=>{
    return reply({error:"Zone Admins can only update their own zone's orders and request price changes"},403);
   }
   // Super Admin only (role admin): assign or remove Zone Admins and approve price changes. Managers cannot.
-  if(["assign_zone_admin","remove_zone_admin","list_zone_admins","decide_price_change"].includes(body.action)&&!roles.includes("admin"))return reply({error:"Only a Super Admin can do this"},403);
+  if(["assign_zone_admin","remove_zone_admin","list_zone_admins","decide_price_change","merge_delivery_zones"].includes(body.action)&&!roles.includes("admin"))return reply({error:"Only a Super Admin can do this"},403);
+  if(body.action==="merge_delivery_zones"){
+   // 4 Dec 2026: one delivery zone with several areas. Combines the switched-on zones into the chosen one (others are
+   // switched off, never deleted); refuses if fees, slots or Zone Admins would change silently. Audited in the database.
+   const name=typeof body.name==="string"?body.name.trim().slice(0,80):"";
+   if(!uuid(body.zone_id))return reply({error:"Choose the zone to keep"},400);
+   const {data,error}=await admin.rpc("admin_merge_delivery_zones",{p_actor_id:user.id,p_target_zone_id:body.zone_id,p_name:name||null});
+   if(error)return knownError(error,"The zones could not be combined");
+   return reply({success:true,result:data});
+  }
   if(body.action==="assign_zone_admin"){
    const email=typeof body.email==="string"?body.email.trim().toLowerCase():"";
    if(!uuid(body.zone_id)||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return reply({error:"Choose a zone and enter the person's email"},400);

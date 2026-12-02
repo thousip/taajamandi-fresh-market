@@ -2581,7 +2581,7 @@ test("zone admin: Admin opens a zone-only view with zone tabs; only own-zone ope
   const fake = makeFake({ db: zoneDb(), session: { user: { id: USER } }, roles: [] });
   fake.adminOps = (body) => body.action === "order_status" ? { data: { success: true, result: { status: body.status } }, error: null } : { data: { error: "unexpected" }, error: null };
   const { w, $, env } = await boot({ shared: fake });
-  await until(() => $("adminBtn").style.display === "inline-flex");
+  await until(() => w.staffAccess().zone);
   await w.openAdmin();
   await until(() => $("adminBody").textContent.includes("Zone orders ("));
   const nav = $("adminNav").textContent;
@@ -2609,7 +2609,7 @@ test("zone admin: adds a slot to own zone and sends a price change for approval 
   const fake = makeFake({ db: zoneDb(), session: { user: { id: USER } }, roles: [] });
   fake.adminOps = (body) => body.action === "submit_price_change" ? { data: { success: true, result: { status: "pending" } }, error: null } : { data: { error: "unexpected" }, error: null };
   const { w, $, env } = await boot({ shared: fake });
-  await until(() => $("adminBtn").style.display === "inline-flex");
+  await until(() => w.staffAccess().zone);
   await w.openAdmin();
   await w.loadAdminTab("zoneslots");
   $("zsLabel").value = "Late";
@@ -2642,7 +2642,7 @@ test("super admin: Zone Admins tab assigns by email and approves price requests;
     return { data: { error: "unexpected" }, error: null };
   };
   const { w, $, env } = await boot({ shared: fake });
-  await until(() => $("adminBtn").style.display === "inline-flex");
+  await until(() => w.staffAccess().admin);
   w.openAdmin();
   await until(() => $("adminNav").textContent.includes("Zone Admins"));
   await w.loadAdminTab("zoneadmins");
@@ -2658,11 +2658,135 @@ test("super admin: Zone Admins tab assigns by email and approves price requests;
   assert.match(env.alerts.at(-1), /Price approved/);
 
   const mgr = await boot({ session: { user: { id: USER } }, roles: ["manager"] });
-  await until(() => mgr.$("adminBtn").style.display === "inline-flex");
+  await until(() => mgr.w.staffAccess().admin);
   mgr.w.openAdmin();
   await until(() => mgr.$("adminNav").textContent.includes("Orders"));
   assert.ok(!mgr.$("adminNav").textContent.includes("Zone Admins"), "managers cannot manage Zone Admins");
   const cust = await boot({ session: { user: { id: USER } }, roles: [] });
   await until(() => cust.w.document.readyState === "complete");
-  assert.equal(cust.$("adminBtn").style.display, "none", "an ordinary customer gets no Admin button");
+  assert.deepEqual(JSON.parse(JSON.stringify(cust.w.staffAccess())), { admin: false, zone: false, delivery: false }, "an ordinary customer gets no staff tools");
+});
+
+// ---------------- UI corrections (4 Dec 2026) ----------------
+test("header: no Admin or Deliveries buttons; staff open their tools from Account → Staff tools; customers see none", async () => {
+  const { w, $ } = await boot({ session: { user: { id: USER } }, roles: ["admin", "delivery_staff"] });
+  assert.equal($("adminBtn"), null);
+  assert.equal($("deliveryBtn"), null);
+  assert.ok($("bottomNav").querySelector('[data-nav="cart"], [data-nav="basket"]') || $("bottomNav").textContent.includes("Basket"), "basket stays in the bottom navigation");
+  await until(() => w.staffAccess().admin);
+  w.showProfile();
+  await until(() => $("profileView").textContent.includes("Staff tools"));
+  const staff = $("profileView").querySelector(".staff-card");
+  assert.match(staff.textContent, /Admin/);
+  assert.match(staff.textContent, /My deliveries/);
+  staff.querySelector('[onclick="openAdmin()"]').click();
+  assert.ok($("adminOverlay").classList.contains("open"), "Admin still opens for staff");
+  const cust = await boot({ session: { user: { id: USER } }, roles: [] });
+  await until(() => cust.w.document.readyState === "complete");
+  cust.w.showProfile();
+  await until(() => cust.$("profileView").textContent.includes("My orders"));
+  assert.doesNotMatch(cust.$("profileView").textContent, /Staff tools/);
+});
+
+test("free gift: choosing one opens the branded modal (no browser alert); Continue closes it; the gift is saved", async () => {
+  const { w, $, env, calls } = await offerCheckout();
+  w.closeCheckout(); w.openCart(); w.toggleFreeOfferList();
+  const alertsBefore = env.alerts.length;
+  await w.chooseFreeOffer(OFFER_ID);
+  assert.equal(env.alerts.length, alertsBefore, "no alert() for the gift");
+  const modal = $("giftModal");
+  assert.ok(modal, "modal shown");
+  assert.match(modal.textContent, /Your free gift has been added!/);
+  assert.match(modal.textContent, /Complete your order with online payment to receive your free gift\./);
+  assert.equal(modal.querySelector('[role="dialog"]').getAttribute("aria-modal"), "true");
+  assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ p_offer_id: OFFER_ID }));
+  assert.equal(w.eval("cartFreeOfferId"), OFFER_ID);
+  $("gmOk").click();
+  assert.equal($("giftModal"), null, "closed");
+});
+
+test("checkout with a free gift: online only and the button says Continue to payment (never COD); removing the gift restores COD wording", async () => {
+  const { w, $ } = await offerCheckout();
+  await w.chooseFreeOffer(OFFER_ID);
+  w.closeGiftModal(true);
+  await w.openCheckout();
+  assert.equal($("pay_cod"), null);
+  assert.equal($("placeOrderBtn").textContent, "Continue to payment", "label right from the start, before any radio change");
+  w.updatePlaceOrderState?.();
+  assert.doesNotMatch($("checkoutBody").textContent + $("placeOrderBtn").textContent, /Place COD order/);
+  assert.equal(w.eval("selectedPayMethod()"), "online");
+  await w.removeFreeOffer();
+  await w.openCheckout();
+  assert.ok($("pay_cod").checked);
+  assert.equal($("placeOrderBtn").textContent, "Place COD order");
+  $("pay_online").checked = true; w.onPayMethodChange();
+  assert.equal($("placeOrderBtn").textContent, "Pay online & place order");
+});
+
+test("start-up screen: branded logo loader; a failed start shows a message with Try again instead of an endless spinner", async () => {
+  const { w, $ } = await boot({ now: IA_NOW });
+  await until(() => cardOf($, "Tomato"));
+  assert.equal(w.splashError("x"), false, "nothing to show once the store is on screen");
+  const html = source;
+  assert.match(html, /Bringing freshness to your doorstep/);
+  assert.match(html, /id="appSplashActions" hidden/);
+  const d = w.document;
+  d.getElementById("appSplash")?.remove(); // the real one fades out, then is removed
+  const s = d.createElement("div"); s.id = "appSplash";
+  s.innerHTML = '<div id="appSplashMsg"></div><div id="appSplashActions" hidden></div>';
+  d.body.appendChild(s);
+  assert.equal(w.splashError("We couldn't connect to the store."), true);
+  assert.ok(s.classList.contains("error"), "spinner stopped");
+  assert.equal(d.getElementById("appSplashActions").hidden, false, "Try again offered");
+  assert.equal(d.getElementById("appSplashMsg").textContent, "We couldn't connect to the store.");
+});
+
+test("delivery zone: one zone with several areas is chosen automatically at checkout and lists its areas", async () => {
+  const db = fixtures();
+  db.delivery_zones[0].name = "Main delivery zone";
+  db.delivery_zones[0].areas = ["BHEL", "RC Puram", "MIG"];
+  const { w, $ } = await boot({ db, session: { user: { id: USER, email: "test@example.test" } } });
+  w.openProductDetails(TOMATO);
+  await w.addDetailToBasket();
+  await w.openCheckout();
+  assert.equal($("ckZone").value, ZONE, "the only zone is already selected");
+  assert.equal($("ckZone").selectedOptions[0].textContent, "Main delivery zone (BHEL, RC Puram, MIG)");
+  assert.match($("zoneMsg").textContent, /Delivery area Main delivery zone/);
+  assert.match($("ckBlockers").textContent, /GPS location/, "GPS is still required; areas do not make an address serviceable");
+  assert.doesNotMatch($("ckBlockers").textContent, /choose your delivery area/);
+});
+
+test("admin delivery zone: one zone card with editable name, its areas and 'boundary not set up'; add area saves the list; several active zones offer Combine", async () => {
+  const db = fixtures();
+  db.delivery_zones[0].areas = ["BHEL", "RC Puram"];
+  const fake = makeFake({ db, session: { user: { id: USER } }, roles: ["admin"] });
+  fake.adminOps = (body) => body.action === "merge_delivery_zones" ? { data: { success: true, result: { areas: ["BHEL", "RC Puram", "MIG"] } }, error: null } : { data: { error: "unexpected" }, error: null };
+  const { w, $, env } = await boot({ shared: fake });
+  await until(() => w.staffAccess().admin);
+  w.openAdmin();
+  await w.loadAdminTab("settings");
+  const card = $("zoneCard");
+  assert.match(card.textContent, /Delivery zone/);
+  assert.match(card.textContent, /Areas in this zone \(2\)/);
+  assert.match(card.textContent, /BHEL.*RC Puram/s);
+  assert.match(card.textContent, /Map boundary: not set up yet/);
+  assert.match(card.textContent, /existing GPS delivery limit/);
+  assert.ok(card.querySelector("button[disabled]").textContent.includes("Draw boundary"), "no boundary can be activated yet");
+  assert.doesNotMatch(card.textContent, /Combine into one zone/, "only one zone is switched on");
+  $("zna-" + ZONE).value = "MIG";
+  await w.zoneAddArea(ZONE);
+  assert.deepEqual(JSON.parse(JSON.stringify(fake.db.delivery_zones[0].areas)), ["BHEL", "RC Puram", "MIG"]);
+  assert.equal(fake.db.delivery_zones.filter((z) => z.is_active).length, 1, "no extra zone created");
+  $("zna-" + ZONE).value = "bhel";
+  await w.zoneAddArea(ZONE);
+  assert.match(env.alerts.at(-1), /already in this zone/);
+  fake.db.delivery_zones.push({ id: uid(205), name: "RC Puram", areas: ["RC Puram"], delivery_fee_paise: 0, minimum_order_paise: 0, is_active: true });
+  await w.loadAdminTab("settings");
+  assert.match($("zoneCard").textContent, /2 zones are switched on/);
+  w.confirm = () => true;
+  $("zoneKeep").value = ZONE;
+  $("zoneKeepName").value = "Main delivery zone";
+  await w.combineZones();
+  const call = fake.invokes.find((i) => i.fn === "admin-ops" && i.body.action === "merge_delivery_zones");
+  assert.deepEqual(JSON.parse(JSON.stringify(call.body)), { action: "merge_delivery_zones", zone_id: ZONE, name: "Main delivery zone" });
 });
