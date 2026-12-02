@@ -142,10 +142,13 @@ function renderCategories(){
  const tile=(slug,name,media,meta,extra='')=>`<button type="button" class="cat-tile${activeCat===slug?' active':''}${extra}" role="listitem" data-cat="${esc(slug)}" aria-pressed="${activeCat===slug}" aria-label="${esc(name)}"><span class="cat-media">${media}</span><span class="cat-name">${esc(name)}</span><span class="cat-meta">${meta}</span></button>`;
  const img=src=>`<img src="${esc(src)}" alt="" loading="lazy" decoding="async" width="160" height="160">`;
  const soon='<span class="soon-badge">Coming soon</span>';
+ // Instant shows a product photo that no other tile uses (it would otherwise often repeat the Veggies photo).
+ const usedImgs=new Set(['veg','fruit','exotic'].map(x=>categoryCount(x)?categoryImage(x):null).filter(Boolean));
+ const instantImg=()=>{const l=instantProducts().filter(p=>p.imageUrl&&!usedImgs.has(p.imageUrl));return (l.find(p=>p.is_featured)||l[0])?.imageUrl||categoryImage('instant');};
  el.innerHTML=PRIMARY_CATEGORIES.map(pc=>{
   const cs=COMING_SOON.find(c=>c.slug===pc.slug);
   if(cs)return tile(pc.slug,pc.name,`<span class="cat-illus">${ic(cs.icon)}</span>`,soon,' cat-soon');
-  const n=categoryCount(pc.slug),src=n?categoryImage(pc.slug):null;
+  const n=categoryCount(pc.slug),src=n?(pc.slug==='instant'?instantImg():categoryImage(pc.slug)):null;
   if(pc.slug==='instant')return tile('instant',pc.name,src?img(src):`<span class="cat-illus">${ic('zap')}</span>`,n?`${n} today`:'None today',' cat-instant'+(n?'':' cat-empty'));
   const c=categories.find(x=>x.slug===pc.slug);
   return tile(pc.slug,pc.name,src?img(src):`<span class="mono">${iconFor(c?.name||pc.name)}</span>`,n?`${n} items`:soon,n?'':' cat-soon');
