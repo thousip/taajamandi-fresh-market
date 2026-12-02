@@ -1954,3 +1954,148 @@ test("AC rollback: refuses while bulk orders exist; once they are unlinked it ru
     assert.deepEqual(await one(`select (select count(*)::int from public.orders) o, (select count(*)::int from public.order_items) i`), before);
   } finally { await db.exec("rollback"); }
 });
+
+// ---- 3 Dec 2026: Super Admin and Zone Admin (one Zone Admin per zone, own zone only) -------------------------------
+const ZA1 = "e0000000-0000-4000-8000-000000000041", ZA2 = "e0000000-0000-4000-8000-000000000042", ZA_MGR = "e0000000-0000-4000-8000-000000000043";
+const ZONE_B = id(230), SLOT_B = id(330);
+const zaAssign = (actor, zone, user) => as(null, async () => (await one(`select public.admin_assign_zone_admin($1,$2,$3) r`, [actor, zone, user])).r);
+const zaRemove = (actor, zone, reason = null) => as(null, async () => (await one(`select public.admin_remove_zone_admin($1,$2,$3) r`, [actor, zone, reason])).r);
+const zaStatus = (actor, oid, s, reason = null) => as(null, async () => (await one(`select public.admin_update_order_status($1,$2,$3,$4) r`, [actor, oid, s, reason])).r);
+const zaPrice = (actor, zone, variant, paise, reason = "Mandi rate went up") =>
+  as(null, async () => (await one(`select public.zone_submit_price_change($1,$2,$3,$4,$5) r`, [actor, zone, variant, paise, reason])).r);
+const zaDecide = (actor, req, approve, note = null) => as(null, async () => (await one(`select public.admin_decide_price_change($1,$2,$3,$4) r`, [actor, req, approve, note])).r);
+let ZA_ORDER_A, ZA_ORDER_B;
+async function zoneOrderCopy(zone, num) {
+  const r = await one(`insert into public.orders select (json_populate_record(null::public.orders, (to_jsonb(o) || jsonb_build_object(
+      'id', gen_random_uuid(), 'order_number', $2::text, 'delivery_zone_id', $1::uuid, 'delivery_slot_id', null, 'status', 'pending',
+      'payment_status', 'pending', 'payment_method', 'cod', 'checkout_group_id', null, 'bargain_request_id', null))::json)).*
+    from public.orders o order by o.created_at limit 1 returning id`, [zone, num]);
+  return r.id;
+}
+
+test("ZA setup: second zone, two Zone Admin candidates and a manager; nobody is assigned yet", async () => {
+  await autoConfirm(false);
+  await db.exec(`insert into auth.users(id) values ('${ZA1}'),('${ZA2}'),('${ZA_MGR}');
+    insert into public.profiles(id, full_name) values ('${ZA1}','Zone One'),('${ZA2}','Zone Two'),('${ZA_MGR}','Manager');
+    insert into public.user_roles(user_id, role) values ('${ZA_MGR}','manager');
+    insert into public.delivery_zones(id, name, areas, delivery_fee_paise, minimum_order_paise, is_active) values ('${ZONE_B}','BHEL',array['BHEL'],0,0,true);
+    insert into public.delivery_slots(id, zone_id, label, starts_at, ends_at, max_orders, is_active) values ('${SLOT_B}','${ZONE_B}','Evening','16:00','20:00',5,true);`);
+  ZA_ORDER_A = (await order({ date: "2026-12-05", now: NOW })).order_id;
+  assert.ok(ZA_ORDER_A);
+  ZA_ORDER_B = await zoneOrderCopy(ZONE_B, "TM-ZA-B-0001");
+  assert.equal((await one(`select count(*)::int n from public.zone_admins`)).n, 0);
+});
+
+test("ZA 1: only a Super Admin assigns Zone Admins; one Zone Admin per zone; every change audited; clients cannot write", async () => {
+  await rejects(zaAssign(ZA_MGR, ZONE, ZA1), /Only a Super Admin/);
+  await rejects(zaAssign(ZA1, ZONE, ZA1), /Only a Super Admin/);
+  assert.equal((await zaAssign(U.admin, ZONE, ZA1)).assigned, true);
+  assert.equal((await zaAssign(U.admin, ZONE, ZA1)).unchanged, true, "assigning the same person again changes nothing");
+  await rejects(zaAssign(U.admin, ZONE, ZA2), /already has a Zone Admin/);
+  await rejects(db.query(`insert into public.zone_admins(zone_id, user_id) values ($1,$2)`, [ZONE, ZA2]), /duplicate key|unique/);
+  assert.equal((await zaAssign(U.admin, ZONE_B, ZA2)).assigned, true);
+  assert.equal((await one(`select count(*)::int n from public.audit_logs where action='zone_admin_assigned'`)).n, 2);
+  await rejects(asUser(ZA1, `insert into public.zone_admins(zone_id, user_id) values ($1,$2)`, [ZONE_B, ZA1]), /permission denied|row-level security/);
+  await rejects(mustAffect(asUser(ZA1, `update public.zone_admins set zone_id=$1 returning zone_id`, [ZONE_B])), /permission denied|row-level security/);
+  for (const f of [`public.admin_assign_zone_admin($1,$2,$3)`, `public.admin_remove_zone_admin($1,$2,null)`])
+    await rejects(asUser(U.admin, `select ${f}`, f.includes("$3") ? [U.admin, ZONE, ZA1] : [U.admin, ZONE]), /permission denied/);
+  assert.deepEqual((await asUser(ZA1, `select zone_id from public.zone_admins`)).rows.map((r) => r.zone_id), [ZONE], "a Zone Admin sees only their own assignment");
+  assert.equal((await asUser(U.cust, `select * from public.zone_admins`)).rows.length, 0);
+  await rejects(as(null, () => db.query(`select * from public.zone_admins`), { role: "anon" }), /permission denied/);
+  await rejects(as(null, () => db.query(`select * from public.zone_price_change_requests`), { role: "anon" }), /permission denied/);
+  assert.equal((await asUser(U.admin, `select * from public.zone_admins`)).rows.length, 2);
+});
+
+test("ZA 2: a Zone Admin reads only their own zone's orders and lines; no profiles, payments, stock writes or other zones", async () => {
+  const seen = (await asUser(ZA1, `select id, delivery_zone_id from public.orders`)).rows;
+  assert.ok(seen.some((o) => o.id === ZA_ORDER_A));
+  assert.ok(seen.every((o) => o.delivery_zone_id === ZONE), "never another zone's order");
+  assert.equal((await one(`select count(*)::int n from public.orders where delivery_zone_id=$1`, [ZONE])).n, seen.length, "every order of the own zone");
+  assert.deepEqual((await asUser(ZA2, `select id from public.orders`)).rows.map((r) => r.id), [ZA_ORDER_B]);
+  assert.ok((await asUser(ZA1, `select id from public.order_items where order_id=$1`, [ZA_ORDER_A])).rows.length >= 1);
+  assert.equal((await asUser(ZA2, `select id from public.order_items where order_id=$1`, [ZA_ORDER_A])).rows.length, 0);
+  assert.deepEqual((await asUser(ZA1, `select id from public.profiles`)).rows.map((r) => r.id), [ZA1], "customer profiles stay hidden");
+  assert.equal((await asUser(ZA1, `select id from public.payments`)).rows.length, 0);
+  assert.equal((await asUser(ZA1, `select id from public.audit_logs`)).rows.length, 0);
+  await rejects(mustAffect(asUser(ZA1, `update public.orders set status='confirmed' where id=$1 returning id`, [ZA_ORDER_A])), /row-level security|permission denied/);
+  await rejects(mustAffect(asUser(ZA1, `update public.inventory set quantity_on_hand = 999 returning variant_id`)), /row-level security|permission denied/);
+  await rejects(mustAffect(asUser(ZA1, `update public.product_variants set price_paise = 1 where id=$1 returning id`, [V.t250])), /row-level security|permission denied/);
+  await rejects(mustAffect(asUser(ZA1, `update public.store_settings set value='{"value": false}' returning key`)), /row-level security|permission denied/);
+});
+
+test("ZA 3: order status — own zone only; a paid order can only be cancelled by a Super Admin; removal ends access", async () => {
+  const r = await zaStatus(ZA1, ZA_ORDER_A, "confirmed");
+  assert.equal(r.status, "confirmed");
+  const log = await one(`select metadata from public.audit_logs where entity_id=$1 and action='order_status_updated' order by created_at desc limit 1`, [ZA_ORDER_A]);
+  assert.equal(log.metadata.as_zone_admin, true, "audited as a Zone Admin action");
+  await rejects(zaStatus(ZA1, ZA_ORDER_B, "confirmed"), /Not authorized/);
+  await rejects(zaStatus(ZA2, ZA_ORDER_A, "processing"), /Not authorized/);
+  await rejects(zaStatus(ZA1, id(999999), "confirmed"), /Not authorized/, "a missing order does not reveal anything to a Zone Admin");
+  await rejects(zaStatus(U.cust, ZA_ORDER_A, "processing"), /Not authorized/);
+  await db.query(`update public.orders set payment_status='paid' where id=$1`, [ZA_ORDER_B]);
+  await rejects(zaStatus(ZA2, ZA_ORDER_B, "cancelled", "customer asked"), /Only a Super Admin can cancel an order that has been paid/);
+  assert.equal((await zaStatus(ZA2, ZA_ORDER_B, "confirmed")).status, "confirmed");
+  assert.equal((await zaStatus(ZA_MGR, ZA_ORDER_A, "processing")).status, "processing", "managers keep store-wide access");
+  await rejects(zaRemove(ZA_MGR, ZONE_B), /Only a Super Admin/);
+  assert.equal((await zaRemove(U.admin, ZONE_B, "moved to another store")).removed, true);
+  await rejects(zaStatus(ZA2, ZA_ORDER_B, "processing"), /Not authorized/);
+  assert.equal((await asUser(ZA2, `select id from public.orders`)).rows.length, 0);
+  assert.equal((await one(`select count(*)::int n from public.audit_logs where action='zone_admin_removed'`)).n, 1);
+  assert.equal((await zaAssign(U.admin, ZONE_B, ZA2)).assigned, true, "the zone can be given a new Zone Admin");
+});
+
+test("ZA 4: delivery slots — a Zone Admin adds and edits own-zone slots only and cannot delete them", async () => {
+  await asUser(ZA1, `insert into public.delivery_slots(zone_id, label, starts_at, ends_at, max_orders, is_active) values ($1,'Late','18:00','21:00',3,true)`, [ZONE]);
+  await rejects(asUser(ZA1, `insert into public.delivery_slots(zone_id, label, starts_at, ends_at, max_orders, is_active) values ($1,'Hijack','18:00','21:00',3,true)`, [ZONE_B]), /row-level security/);
+  await mustAffect(asUser(ZA1, `update public.delivery_slots set max_orders = 4 where zone_id=$1 and label='Late' returning id`, [ZONE]));
+  await rejects(mustAffect(asUser(ZA1, `update public.delivery_slots set max_orders = 99 where id=$1 returning id`, [SLOT_B])), /row-level security/);
+  await rejects(asUser(ZA1, `update public.delivery_slots set zone_id=$1 where zone_id=$2 and label='Late'`, [ZONE_B, ZONE]), /row-level security/);
+  await rejects(mustAffect(asUser(ZA1, `delete from public.delivery_slots where zone_id=$1 and label='Late' returning id`, [ZONE])), /row-level security|permission denied/);
+  await rejects(mustAffect(asUser(ZA1, `update public.delivery_zones set delivery_fee_paise = 0 where id=$1 returning id`, [ZONE])), /row-level security|permission denied/);
+});
+
+test("ZA 5: price changes — Zone Admin submits for own zone; only a Super Admin approves; stale approvals refused", async () => {
+  const price = async () => (await one(`select price_paise from public.product_variants where id=$1`, [V.t250])).price_paise;
+  const p0 = await price();
+  await rejects(zaPrice(ZA1, ZONE_B, V.t250, p0 + 200), /Only this zone's Zone Admin/);
+  await rejects(zaPrice(U.admin, ZONE, V.t250, p0 + 200), /Only this zone's Zone Admin/);
+  await rejects(zaPrice(ZA1, ZONE, V.t250, p0 + 200, ""), /reason/);
+  await rejects(zaPrice(ZA1, ZONE, V.t250, 0), /valid new price/);
+  const req = await zaPrice(ZA1, ZONE, V.t250, p0 + 200);
+  assert.equal(req.status, "pending");
+  assert.equal(await price(), p0, "nothing changes before approval");
+  await rejects(zaPrice(ZA1, ZONE, V.t250, p0 + 300), /already waiting/);
+  assert.equal((await asUser(ZA1, `select id from public.zone_price_change_requests`)).rows.length, 1);
+  assert.equal((await asUser(ZA2, `select id from public.zone_price_change_requests`)).rows.length, 0);
+  await rejects(asUser(ZA1, `insert into public.zone_price_change_requests(zone_id, variant_id, current_price_paise, proposed_price_paise, reason, requested_by) values ($1,$2,1,2,'self approve',$3)`, [ZONE, V.t250, ZA1]), /permission denied|row-level security/);
+  await rejects(zaDecide(ZA_MGR, req.request_id, true), /Only a Super Admin/);
+  await rejects(zaDecide(ZA1, req.request_id, true), /Only a Super Admin/);
+  assert.equal((await zaDecide(U.admin, req.request_id, true)).status, "approved");
+  assert.equal(await price(), p0 + 200);
+  await rejects(zaDecide(U.admin, req.request_id, false), /already decided/);
+  const stale = await zaPrice(ZA1, ZONE, V.t250, p0 + 500);
+  await db.query(`update public.product_variants set price_paise = $2 where id=$1`, [V.t250, p0 + 100]);
+  await rejects(zaDecide(U.admin, stale.request_id, true), /price changed after this request/);
+  assert.equal((await zaDecide(U.admin, stale.request_id, false, "Market fell")).status, "rejected");
+  await db.query(`update public.product_variants set price_paise = $2 where id=$1`, [V.t250, p0]);
+  for (const f of [[`public.zone_submit_price_change($1,$2,$3,$4,$5)`, [ZA1, ZONE, V.t250, 1, "abc"]], [`public.admin_decide_price_change($1,$2,$3,null)`, [U.admin, stale.request_id, true]], [`public.admin_update_order_status($1,$2,$3,null)`, [ZA1, ZA_ORDER_A, "packed"]]])
+    await rejects(asUser(ZA1, `select ${f[0]}`, f[1]), /permission denied/);
+});
+
+test("ZA rollback: refuses while Zone Admins exist; once removed it runs, and orders, slots and prices stay untouched", async () => {
+  const rb = readFileSync(path.join(here, "..", "rollback", "20261203100000_zone_admins_rollback.sql"), "utf8");
+  await db.exec("begin");
+  try { await rejects(db.exec(rb), /Rollback refused: Zone Admins/); } finally { await db.exec("rollback"); }
+  const snap = `select (select count(*)::int from public.orders) o, (select count(*)::int from public.order_items) i,
+    (select count(*)::int from public.delivery_slots) s, (select sum(price_paise)::int from public.product_variants) p`;
+  const before = await one(snap);
+  await db.exec("begin");
+  try {
+    await db.exec(`delete from public.zone_admins; delete from public.zone_price_change_requests;`);
+    await db.exec(rb);
+    assert.equal((await one(`select to_regclass('public.zone_admins') t`)).t, null);
+    assert.deepEqual(await one(snap), before);
+    assert.equal((await admin(ZA_ORDER_A, "packed")).r.status, "packed", "the restored order status function still works for admins");
+    await rejects(zaStatus(ZA1, ZA_ORDER_B, "processing"), /Not authorized/);
+  } finally { await db.exec("rollback"); }
+});

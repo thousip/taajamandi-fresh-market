@@ -508,3 +508,130 @@ async function assignBatch(self) {
   await adminDispatch();
 }
 Object.assign(window, { setBargainGlobal, setProductControl, setTrackStock, setLowStock, toggleDispatch, assignBatch });
+
+// ---- 3 Dec 2026: Zone Admin (own zone only) and Super Admin zone management ------------------------------------------
+// A Zone Admin sees only the tabs below. What they can read and change is enforced by the database (RLS on orders,
+// order lines and slots; admin_update_order_status and zone_submit_price_change check the zone) and by admin-ops,
+// so these screens are a convenience, not the safeguard.
+const ZONE_ADMIN_TABS = [['zoneorders', 'Zone orders'], ['zoneslots', 'Delivery slots'], ['zoneprices', 'Price requests']];
+ADMIN_TABS.push(['zoneadmins', 'Zone Admins']);
+let adminZoneMode = false, zoneAdminZone = null, zoneOrderFilter = 'open', zoneAdminNames = {};
+const ZONE_NEXT = { pending: ['confirmed', 'cancelled'], confirmed: ['processing', 'cancelled'], processing: ['packed', 'cancelled'], packed: ['out_for_delivery', 'cancelled'], out_for_delivery: ['delivered'] };
+const zoneLabel = (id) => zoneAdminNames[id] || (zones.find((z) => z.id === id) || {}).name || 'Your zone';
+function zonePicker(tab) {
+  if (zoneAdminZones.length < 2) return `<p class="muted">Zone: <b>${esc(zoneLabel(zoneAdminZone))}</b></p>`;
+  return `<div class="form-field" style="max-width:260px"><label for="zonePick">Zone</label><select id="zonePick" onchange="setZoneAdminZone(this.value,'${tab}')">${zoneAdminZones.map((z) => `<option value="${esc(z)}" ${z === zoneAdminZone ? 'selected' : ''}>${esc(zoneLabel(z))}</option>`).join('')}</select></div>`;
+}
+function setZoneAdminZone(z, tab) { if (zoneAdminZones.includes(z)) { zoneAdminZone = z; loadAdminTab(tab); } }
+async function openZoneAdmin() {
+  if (!zoneAdminZones.length) { notify('Admin access required.'); return; }
+  adminZoneMode = true;
+  if (!zoneAdminZones.includes(zoneAdminZone)) zoneAdminZone = zoneAdminZones[0];
+  const { data } = await supabase.from('delivery_zones').select('id,name').in('id', zoneAdminZones);
+  zoneAdminNames = Object.fromEntries((data || []).map((z) => [z.id, z.name]));
+  $('adminIdentity').textContent = `${session.user.email || ''} · Zone Admin`;
+  $('adminOverlay').classList.add('open');
+  loadAdminTab('zoneorders');
+}
+function setZoneOrderFilter(f) { zoneOrderFilter = f; loadAdminTab('zoneorders'); }
+async function adminZoneOrders() {
+  let q = supabase.from('orders').select('id,order_number,status,payment_status,payment_method,total_paise,delivery_type,delivery_date,placed_at,delivery_address_snapshot,customer_note').eq('delivery_zone_id', zoneAdminZone);
+  if (zoneOrderFilter === 'open') q = q.not('status', 'in', '(delivered,cancelled,refunded)');
+  const { data: orders, error } = await q.order('placed_at', { ascending: false }).limit(100);
+  if (error) throw error;
+  const ids = (orders || []).map((o) => o.id);
+  const { data: items } = ids.length ? await supabase.from('order_items').select('order_id,product_name,variant_name,quantity,fulfilment_status').in('order_id', ids) : { data: [] };
+  $('adminBody').innerHTML = `<h2>Zone orders (${orders?.length || 0})</h2>${zonePicker('zoneorders')}<div class="admin-mode-tabs" role="tablist">${[['open', 'Open'], ['all', 'All']].map(([f, l]) => `<button type="button" class="small-btn${zoneOrderFilter === f ? ' primary-btn' : ''}" role="tab" aria-selected="${zoneOrderFilter === f}" onclick="setZoneOrderFilter('${f}')">${l}</button>`).join('')}</div><p class="inline-note">You see only this zone's orders. Online orders are confirmed after payment. A paid order can only be cancelled by a Super Admin, because a refund is needed.</p>${(orders || []).map((o) => {
+    const a = o.delivery_address_snapshot || {}, next = ZONE_NEXT[o.status] || [];
+    return `<div class="admin-card"><div class="section-head"><b>${esc(o.order_number)}</b><span class="badge-status">${esc(String(o.status).replaceAll('_', ' '))}</span></div><div class="muted">${new Date(o.placed_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} · <b>${o.delivery_type === 'same_day' ? 'Instant' : 'Advance'}</b> · Delivery: ${esc(o.delivery_date || 'Not scheduled')} · ${esc(a.recipient_name || 'Customer')} · ${esc(a.phone || '')}</div><p>${esc([a.address_line1, a.landmark, a.area, a.pincode].filter(Boolean).join(', '))}</p>${o.customer_note ? `<p class="muted small">Note: ${esc(o.customer_note)}</p>` : ''}${(items || []).filter((i) => i.order_id === o.id).map((i) => `<div class="sum-row"><span>${esc(i.product_name)} · ${esc(i.variant_name)} × ${i.quantity}${i.fulfilment_status === 'awaiting_procurement' ? ' <span class="badge badge-off">Awaiting stock</span>' : ''}</span></div>`).join('')}<div class="sum-row total"><span>${esc(String(o.payment_method).toUpperCase())} · ${fmt(rupees(o.total_paise))}</span><b>${esc(o.payment_status)}</b></div>${next.length ? `<div class="admin-form"><div class="form-field"><label for="zst-${o.id}">Next step</label><select id="zst-${o.id}">${next.map((s) => `<option value="${s}">${s.replaceAll('_', ' ')}</option>`).join('')}</select></div><div class="form-field"><label for="zrs-${o.id}">Reason (needed to cancel or mark delivered)</label><input id="zrs-${o.id}" maxlength="500"></div></div><button class="small-btn" type="button" onclick="zoneUpdateOrderStatus('${o.id}')">Save</button>` : ''}</div>`;
+  }).join('') || '<div class="empty">No orders in this zone.</div>'}`;
+}
+async function zoneUpdateOrderStatus(id) {
+  const status = $('zst-' + id).value, reason = $('zrs-' + id).value.trim();
+  if ((status === 'cancelled' || status === 'delivered') && reason.length < 3) { notify('Give a reason first.'); return; }
+  const { data, error } = await invokeOps('admin-ops', { action: 'order_status', order_id: id, status, reason });
+  if (error || !data?.success) { notify(data?.error || 'Order update failed.'); return; }
+  notify('Order updated.');
+  await loadAdminTab('zoneorders');
+}
+async function adminZoneSlots() {
+  const { data: rows, error } = await supabase.from('delivery_slots').select('id,label,starts_at,ends_at,max_orders,is_active').eq('zone_id', zoneAdminZone).order('starts_at');
+  if (error) throw error;
+  $('adminBody').innerHTML = `<h2>Delivery slots</h2>${zonePicker('zoneslots')}<div class="admin-card"><h3>Add a slot</h3><form class="admin-form" onsubmit="zoneAddSlot(event)"><div class="form-field"><label for="zsLabel">Name</label><input id="zsLabel" required maxlength="60" placeholder="Evening"></div><div class="form-field"><label for="zsStart">Starts</label><input id="zsStart" type="time" required></div><div class="form-field"><label for="zsEnd">Ends</label><input id="zsEnd" type="time" required></div><div class="form-field"><label for="zsMax">Most orders</label><input id="zsMax" type="number" min="1" max="500" value="20" required></div><div><button class="primary-btn">Add slot</button></div></form><p class="inline-note">Slots are switched off rather than deleted, so past orders keep their slot. Delivery fees and zone areas are set by a Super Admin.</p></div>${(rows || []).map((s) => `<div class="admin-card"><div class="section-head"><b>${esc(s.label)} · ${esc(String(s.starts_at).slice(0, 5))}–${esc(String(s.ends_at).slice(0, 5))}</b><span class="badge-status">${s.is_active ? 'On' : 'Off'}</span></div><div class="admin-form"><div class="form-field"><label for="zsm-${s.id}">Most orders</label><input id="zsm-${s.id}" type="number" min="1" max="500" value="${Number(s.max_orders) || ''}"></div></div><button class="small-btn" type="button" onclick="zoneSaveSlot('${s.id}')">Save</button> <button class="small-btn" type="button" onclick="zoneToggleSlot('${s.id}',${!s.is_active})">${s.is_active ? 'Switch off' : 'Switch on'}</button></div>`).join('') || '<div class="empty">No slots yet.</div>'}`;
+}
+async function zoneAddSlot(e) {
+  e.preventDefault();
+  const max = Number($('zsMax').value), start = $('zsStart').value, end = $('zsEnd').value;
+  if (!Number.isInteger(max) || max < 1 || max > 500 || !start || !end || end <= start) { notify('Check the slot times and the number of orders.'); return; }
+  const { error } = await supabase.from('delivery_slots').insert({ zone_id: zoneAdminZone, label: $('zsLabel').value.trim().slice(0, 60), starts_at: start, ends_at: end, max_orders: max, is_active: true });
+  if (error) { notify('The slot could not be added.'); return; }
+  notify('Slot added.'); await loadAdminTab('zoneslots');
+}
+async function zoneSaveSlot(id) {
+  const max = Number($('zsm-' + id).value);
+  if (!Number.isInteger(max) || max < 1 || max > 500) { notify('Enter 1 to 500 orders.'); return; }
+  const { data, error } = await supabase.from('delivery_slots').update({ max_orders: max }).eq('id', id).eq('zone_id', zoneAdminZone).select('id');
+  if (error || !data?.length) { notify('The slot could not be saved.'); return; }
+  notify('Slot saved.'); await loadAdminTab('zoneslots');
+}
+async function zoneToggleSlot(id, on) {
+  const { data, error } = await supabase.from('delivery_slots').update({ is_active: on }).eq('id', id).eq('zone_id', zoneAdminZone).select('id');
+  if (error || !data?.length) { notify('The slot could not be changed.'); return; }
+  await loadAdminTab('zoneslots');
+}
+async function adminZonePrices() {
+  const [{ data: variants, error }, { data: reqs }] = await Promise.all([
+    supabase.from('product_variants').select('id,name,price_paise,products(name)').eq('is_active', true).order('product_id').limit(500),
+    supabase.from('zone_price_change_requests').select('id,variant_id,current_price_paise,proposed_price_paise,reason,status,decision_note,created_at').eq('zone_id', zoneAdminZone).order('created_at', { ascending: false }).limit(50)]);
+  if (error) throw error;
+  const vName = (id) => { const v = (variants || []).find((x) => x.id === id); return v ? `${v.products?.name || ''} · ${v.name}` : 'Size'; };
+  $('adminBody').innerHTML = `<h2>Price requests</h2>${zonePicker('zoneprices')}<div class="admin-card"><h3>Ask for a price change</h3><form class="admin-form" onsubmit="zoneSubmitPrice(event)"><div class="form-field"><label for="zpVariant">Product size</label><select id="zpVariant" required><option value="">Choose</option>${(variants || []).map((v) => `<option value="${esc(v.id)}">${esc(v.products?.name || '')} · ${esc(v.name)} (now ${fmt(rupees(v.price_paise))})</option>`).join('')}</select></div><div class="form-field"><label for="zpPrice">New price (₹)</label><input id="zpPrice" inputmode="decimal" required></div><div class="form-field"><label for="zpReason">Reason</label><input id="zpReason" required minlength="3" maxlength="500" placeholder="Mandi rate changed"></div><div><button class="primary-btn">Send for approval</button></div></form><p class="inline-note">Prices are the same in every zone. A Super Admin approves or rejects each request; nothing changes until then.</p></div>${(reqs || []).map((r) => `<div class="admin-card"><div class="section-head"><b>${esc(vName(r.variant_id))}</b><span class="badge-status">${esc(r.status)}</span></div><div class="muted">${fmt(rupees(r.current_price_paise))} → ${fmt(rupees(r.proposed_price_paise))} · ${esc(r.reason)}${r.decision_note ? ` · Reply: ${esc(r.decision_note)}` : ''}</div></div>`).join('') || '<div class="empty">No requests yet.</div>'}`;
+}
+async function zoneSubmitPrice(e) {
+  e.preventDefault();
+  const paise = rupeesToPaise($('zpPrice').value), reason = $('zpReason').value.trim();
+  if (!$('zpVariant').value || !paise) { notify('Choose a size and enter a valid price.'); return; }
+  const { data, error } = await invokeOps('admin-ops', { action: 'submit_price_change', zone_id: zoneAdminZone, variant_id: $('zpVariant').value, new_price_paise: paise, reason });
+  if (error || !data?.success) { notify(data?.error || 'The request could not be sent.'); return; }
+  notify('Sent for approval.'); await loadAdminTab('zoneprices');
+}
+// Super Admin: assign or remove one Zone Admin per zone; approve or reject price requests.
+async function adminZoneAdmins() {
+  if (!roles.includes('admin')) { $('adminBody').innerHTML = '<h2>Zone Admins</h2><div class="empty">Only a Super Admin can manage Zone Admins and approve price changes.</div>'; return; }
+  const [{ data: allZones, error }, list, { data: reqs }] = await Promise.all([
+    supabase.from('delivery_zones').select('id,name,is_active').order('name'),
+    invokeOps('admin-ops', { action: 'list_zone_admins' }),
+    supabase.from('zone_price_change_requests').select('id,zone_id,variant_id,current_price_paise,proposed_price_paise,reason,status,created_at,product_variants(name,products(name))').order('created_at', { ascending: false }).limit(50)]);
+  if (error) throw error;
+  if (list.error || !list.data?.zone_admins) throw new Error(list.data?.error || 'Could not load Zone Admins.');
+  const byZone = Object.fromEntries(list.data.zone_admins.map((z) => [z.zone_id, z]));
+  const zn = (id) => ((allZones || []).find((z) => z.id === id) || {}).name || 'Zone';
+  const pending = (reqs || []).filter((r) => r.status === 'pending'), done = (reqs || []).filter((r) => r.status !== 'pending').slice(0, 15);
+  const reqRow = (r, act) => `<div class="admin-card"><div class="section-head"><b>${esc(r.product_variants?.products?.name || '')} · ${esc(r.product_variants?.name || '')}</b><span class="badge-status">${esc(r.status)}</span></div><div class="muted">${esc(zn(r.zone_id))} · ${fmt(rupees(r.current_price_paise))} → ${fmt(rupees(r.proposed_price_paise))} · ${esc(r.reason)}</div>${act ? `<button class="small-btn primary-btn" type="button" onclick="decidePriceChange('${r.id}',true)">Approve</button> <button class="small-btn" type="button" onclick="decidePriceChange('${r.id}',false)">Reject</button>` : ''}</div>`;
+  $('adminBody').innerHTML = `<h2>Zone Admins</h2><p class="inline-note">Each zone can have one Zone Admin. They see and update only their zone's orders and slots and can ask for price changes. They cannot see payments, stock, settings, staff or other zones. Stock is shared by all zones.</p>${(allZones || []).map((z) => { const a = byZone[z.id]; return `<div class="admin-card"><div class="section-head"><b>${esc(z.name)}${z.is_active ? '' : ' (inactive)'}</b><span class="badge-status">${a ? 'Assigned' : 'No Zone Admin'}</span></div>${a ? `<div class="muted">${esc(a.name || 'Account')} · ${esc(a.email || '')}</div><button class="small-btn" type="button" onclick="removeZoneAdmin('${z.id}')">Remove</button>` : `<div class="admin-form"><div class="form-field"><label for="za-${z.id}">Email of an existing account</label><input id="za-${z.id}" type="email" placeholder="name@example.com"></div></div><button class="small-btn" type="button" onclick="assignZoneAdmin('${z.id}')">Assign</button>`}</div>`; }).join('')}<h2>Price requests waiting (${pending.length})</h2>${pending.map((r) => reqRow(r, true)).join('') || '<div class="empty">Nothing waiting.</div>'}${done.length ? `<h3>Recently decided</h3>${done.map((r) => reqRow(r, false)).join('')}` : ''}`;
+}
+async function assignZoneAdmin(zoneId) {
+  const email = $('za-' + zoneId).value.trim();
+  if (!email) { notify('Enter the email of an existing account.'); return; }
+  if (!confirm(`Make ${email} the Zone Admin for this zone? They will see this zone's orders and customer delivery details.`)) return;
+  const { data, error } = await invokeOps('admin-ops', { action: 'assign_zone_admin', zone_id: zoneId, email });
+  if (error || !data?.success) { notify(data?.error || 'The Zone Admin could not be assigned.'); return; }
+  notify('Zone Admin assigned.'); await loadAdminTab('zoneadmins');
+}
+async function removeZoneAdmin(zoneId) {
+  const reason = prompt('Reason for removing this Zone Admin (optional):');
+  if (reason === null) return;
+  const { data, error } = await invokeOps('admin-ops', { action: 'remove_zone_admin', zone_id: zoneId, reason });
+  if (error || !data?.success) { notify(data?.error || 'The Zone Admin could not be removed.'); return; }
+  notify('Zone Admin removed.'); await loadAdminTab('zoneadmins');
+}
+async function decidePriceChange(id, approve) {
+  if (approve && !confirm('Approve this price? It changes the price in every zone straight away.')) return;
+  const note = approve ? null : prompt('Reason for rejecting (shown to the Zone Admin):');
+  if (!approve && note === null) return;
+  const { data, error } = await invokeOps('admin-ops', { action: 'decide_price_change', request_id: id, approve, note });
+  if (error || !data?.success) { notify(data?.error || 'The decision could not be saved.'); return; }
+  notify(approve ? 'Price approved.' : 'Request rejected.'); await loadAdminTab('zoneadmins');
+}
+Object.assign(ADMIN_EXTRA_TABS, { zoneorders: adminZoneOrders, zoneslots: adminZoneSlots, zoneprices: adminZonePrices, zoneadmins: adminZoneAdmins });
+Object.assign(window, { openZoneAdmin, setZoneAdminZone, setZoneOrderFilter, zoneUpdateOrderStatus, zoneAddSlot, zoneSaveSlot, zoneToggleSlot, zoneSubmitPrice, assignZoneAdmin, removeZoneAdmin, decidePriceChange });

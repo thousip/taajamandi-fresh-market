@@ -30,6 +30,7 @@ let passwordRecoveryPending=authUrlParams.get('type')==='recovery';
 supabase.auth.onAuthStateChange(event=>{if(event==='PASSWORD_RECOVERY'){passwordRecoveryPending=true;setTimeout(openPasswordRecovery,0);}});
 
 let session=null, profile=null, roles=[], products=[], categories=[], zones=[], slots=[], cart={};
+let zoneAdminZones=[]; // 3 Dec 2026: zones this account is Zone Admin of (RLS returns only its own rows)
 let activeCat='all', searchTerm='', coupon=null, couponMsgText='', authMode='signin', authMethod='email', otpPendingPhone='', adminTab='overview', editingProduct=null, weightPopupState={pid:null,variantId:null};
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -380,11 +381,13 @@ async function placeBargainOrder(){if(bargainCheckout.placing)return;const r=bar
 async function respondBargain(id,action){if(action==='accept'&&!confirm('Accept this counter-offer? You will then pay online to place the bulk order (cash on delivery is not available).'))return;if(action!=='accept'&&!confirm(action==='cancel'?'Cancel this bargain request?':'Decline this counter-offer?'))return;const {error}=await supabase.rpc('respond_bargain_request',{p_request_id:id,p_action:action,p_note:null});if(error){notify(error.message);return;}await openMyBargains();}
 
 // Header: signed in = profile icon (no name or email shown) + membership icon beside it; signed out = Sign in.
-function renderAcctBtn(){const b=$('acctBtn'),m=$('memberBtn');if(session){b.innerHTML=ic('user');b.classList.add('icon-mode');b.setAttribute('aria-label','My account');b.title='My account';}else{b.textContent='Sign in';b.classList.remove('icon-mode');b.removeAttribute('aria-label');b.removeAttribute('title');}if(m){m.hidden=!session;m.onclick=()=>openMembership();m.classList.toggle('is-member',!!session&&typeof membership!=='undefined'&&membership.status==='active');}$('adminBtn').style.display=roles.some(r=>['admin','manager'].includes(r))?'inline-flex':'none';$('deliveryBtn').style.display=roles.includes('delivery_staff')?'inline-flex':'none';$('acctBtn').onclick=session?openAccountPanel:openAuth;}
+function renderAcctBtn(){const b=$('acctBtn'),m=$('memberBtn');if(session){b.innerHTML=ic('user');b.classList.add('icon-mode');b.setAttribute('aria-label','My account');b.title='My account';}else{b.textContent='Sign in';b.classList.remove('icon-mode');b.removeAttribute('aria-label');b.removeAttribute('title');}if(m){m.hidden=!session;m.onclick=()=>openMembership();m.classList.toggle('is-member',!!session&&typeof membership!=='undefined'&&membership.status==='active');}$('adminBtn').style.display=roles.some(r=>['admin','manager'].includes(r))||zoneAdminZones.length?'inline-flex':'none';$('deliveryBtn').style.display=roles.includes('delivery_staff')?'inline-flex':'none';$('acctBtn').onclick=session?openAccountPanel:openAuth;}
 async function loadIdentity(){
- if(!session?.user){profile=null;roles=[];renderAcctBtn();return;}
- const {data,error}=await supabase.functions.invoke('get-my-role');
+ if(!session?.user){profile=null;roles=[];zoneAdminZones=[];renderAcctBtn();return;}
+ const uid=session.user.id;
+ const [{data,error},za]=await Promise.all([supabase.functions.invoke('get-my-role'),Promise.resolve(supabase.from('zone_admins').select('zone_id').eq('user_id',uid)).catch(()=>({data:[]}))]);
  if(error){console.error('Role lookup failed',error);roles=[];profile=null;}else{roles=data.roles||[];profile=data.profile||null;}
+ zoneAdminZones=session?.user?.id===uid&&!za?.error?(za?.data||[]).map(r=>r.zone_id):[];
  renderAcctBtn();
 }
 function openAuth(){authMode='signin';authMethod='email';otpPendingPhone='';renderAuth();$('authOverlay').classList.add('open');}

@@ -2562,3 +2562,107 @@ test("startup: the loading screen shows first and is removed once the catalogue 
   assert.ok(!fake.invokes.some((i) => i.fn === "catalogue-availability"), "availability comes from the sizes themselves");
   assert.equal(w.eval("currentVariant(" + JSON.stringify(V.b1k) + ").in_stock"), false, "a size the store marked unavailable is still out of stock");
 });
+
+// ---------------- Zone Admin and Super Admin (3 Dec 2026) ----------------
+const ZONE_OTHER = uid(209);
+function zoneDb() {
+  const db = fixtures();
+  db.delivery_zones.push({ id: ZONE_OTHER, name: "BHEL", is_active: true, areas: ["BHEL"], delivery_fee_paise: 0, minimum_order_paise: 0 });
+  const o = (n, zone, status = "pending", payment_status = "pending") => ({ id: uid(n), order_number: `TM-Z-${n}`, user_id: uid(890), delivery_zone_id: zone, status, payment_method: "cod", payment_status, total_paise: 8000, placed_at: "2026-12-03T04:00:00Z", delivery_date: "2026-12-04", delivery_type: "advance", delivery_address_snapshot: { recipient_name: "Ravi", phone: "9000000099", address_line1: "5 Lane", area: "Lingampally" } });
+  db.orders = [o(880, ZONE), o(881, ZONE_OTHER), o(882, ZONE, "delivered", "paid")];
+  db.order_items = [{ id: uid(883), order_id: uid(880), product_name: "Tomato", variant_name: "1 kg", quantity: 2, fulfilment_status: "reserved" }];
+  db.zone_admins = [{ zone_id: ZONE, user_id: USER }];
+  db.delivery_slots = [];
+  db.zone_price_change_requests = [];
+  return db;
+}
+
+test("zone admin: Admin opens a zone-only view with zone tabs; only own-zone open orders; status goes through admin-ops", async () => {
+  const fake = makeFake({ db: zoneDb(), session: { user: { id: USER } }, roles: [] });
+  fake.adminOps = (body) => body.action === "order_status" ? { data: { success: true, result: { status: body.status } }, error: null } : { data: { error: "unexpected" }, error: null };
+  const { w, $, env } = await boot({ shared: fake });
+  await until(() => $("adminBtn").style.display === "inline-flex");
+  await w.openAdmin();
+  await until(() => $("adminBody").textContent.includes("Zone orders ("));
+  const nav = $("adminNav").textContent;
+  assert.match(nav, /Zone orders/);
+  assert.match(nav, /Delivery slots/);
+  assert.match(nav, /Price requests/);
+  for (const hidden of ["Products", "Inventory", "Settings", "Bargains", "Customers", "Zone Admins"]) assert.ok(!nav.includes(hidden), `no ${hidden} tab for a Zone Admin`);
+  const body = $("adminBody").textContent;
+  assert.match(body, /TM-Z-880/);
+  assert.doesNotMatch(body, /TM-Z-881/, "never another zone's order");
+  assert.doesNotMatch(body, /TM-Z-882/, "closed orders hidden in the Open view");
+  assert.match(body, /Ravi/);
+  $("zst-" + uid(880)).value = "confirmed";
+  await w.zoneUpdateOrderStatus(uid(880));
+  const call = fake.invokes.find((i) => i.fn === "admin-ops" && i.body.action === "order_status");
+  assert.deepEqual(JSON.parse(JSON.stringify(call.body)), { action: "order_status", order_id: uid(880), status: "confirmed", reason: "" });
+  assert.match(env.alerts.at(-1), /Order updated/);
+  $("zst-" + uid(880)).value = "cancelled";
+  const before = fake.invokes.length;
+  await w.zoneUpdateOrderStatus(uid(880));
+  assert.equal(fake.invokes.length, before, "cancelling needs a reason before anything is sent");
+});
+
+test("zone admin: adds a slot to own zone and sends a price change for approval (never edits prices)", async () => {
+  const fake = makeFake({ db: zoneDb(), session: { user: { id: USER } }, roles: [] });
+  fake.adminOps = (body) => body.action === "submit_price_change" ? { data: { success: true, result: { status: "pending" } }, error: null } : { data: { error: "unexpected" }, error: null };
+  const { w, $, env } = await boot({ shared: fake });
+  await until(() => $("adminBtn").style.display === "inline-flex");
+  await w.openAdmin();
+  await w.loadAdminTab("zoneslots");
+  $("zsLabel").value = "Late";
+  $("zsStart").value = "18:00";
+  $("zsEnd").value = "21:00";
+  $("zsMax").value = "5";
+  await w.zoneAddSlot({ preventDefault() {} });
+  const slot = fake.db.delivery_slots.find((s) => s.label === "Late");
+  assert.equal(slot.zone_id, ZONE);
+  assert.equal(slot.max_orders, 5);
+  await w.loadAdminTab("zoneprices");
+  $("zpVariant").value = V.t1k;
+  $("zpPrice").value = "45.50";
+  $("zpReason").value = "Mandi rate went up";
+  await w.zoneSubmitPrice({ preventDefault() {} });
+  const call = fake.invokes.find((i) => i.fn === "admin-ops" && i.body.action === "submit_price_change");
+  assert.deepEqual(JSON.parse(JSON.stringify(call.body)), { action: "submit_price_change", zone_id: ZONE, variant_id: V.t1k, new_price_paise: 4550, reason: "Mandi rate went up" });
+  assert.ok(!fake.log.some((l) => l.table === "product_variants" && l.op !== "select"), "a Zone Admin never writes prices");
+  assert.match(env.alerts.at(-1), /Sent for approval/);
+});
+
+test("super admin: Zone Admins tab assigns by email and approves price requests; managers and customers do not get it", async () => {
+  const db = zoneDb();
+  db.zone_admins = [];
+  db.zone_price_change_requests = [{ id: uid(895), zone_id: ZONE, variant_id: V.t1k, current_price_paise: 4000, proposed_price_paise: 4550, reason: "Mandi rate", status: "pending", created_at: "2026-12-03T05:00:00Z", product_variants: { name: "1 kg", products: { name: "Tomato" } } }];
+  const fake = makeFake({ db, session: { user: { id: USER } }, roles: ["admin"] });
+  fake.adminOps = (body) => {
+    if (body.action === "list_zone_admins") return { data: { zone_admins: [] }, error: null };
+    if (["assign_zone_admin", "decide_price_change"].includes(body.action)) return { data: { success: true, result: {} }, error: null };
+    return { data: { error: "unexpected" }, error: null };
+  };
+  const { w, $, env } = await boot({ shared: fake });
+  await until(() => $("adminBtn").style.display === "inline-flex");
+  w.openAdmin();
+  await until(() => $("adminNav").textContent.includes("Zone Admins"));
+  await w.loadAdminTab("zoneadmins");
+  assert.match($("adminBody").textContent, /Price requests waiting \(1\)/);
+  w.confirm = () => true;
+  $("za-" + ZONE).value = "lead@example.test";
+  await w.assignZoneAdmin(ZONE);
+  const a = fake.invokes.find((i) => i.fn === "admin-ops" && i.body.action === "assign_zone_admin");
+  assert.deepEqual(JSON.parse(JSON.stringify(a.body)), { action: "assign_zone_admin", zone_id: ZONE, email: "lead@example.test" });
+  await w.decidePriceChange(uid(895), true);
+  const d = fake.invokes.find((i) => i.fn === "admin-ops" && i.body.action === "decide_price_change");
+  assert.equal(d.body.approve, true);
+  assert.match(env.alerts.at(-1), /Price approved/);
+
+  const mgr = await boot({ session: { user: { id: USER } }, roles: ["manager"] });
+  await until(() => mgr.$("adminBtn").style.display === "inline-flex");
+  mgr.w.openAdmin();
+  await until(() => mgr.$("adminNav").textContent.includes("Orders"));
+  assert.ok(!mgr.$("adminNav").textContent.includes("Zone Admins"), "managers cannot manage Zone Admins");
+  const cust = await boot({ session: { user: { id: USER } }, roles: [] });
+  await until(() => cust.w.document.readyState === "complete");
+  assert.equal(cust.$("adminBtn").style.display, "none", "an ordinary customer gets no Admin button");
+});

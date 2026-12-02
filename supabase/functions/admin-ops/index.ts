@@ -16,8 +16,59 @@ Deno.serve(async(req:Request)=>{
   const admin=createClient(url,secret,{auth:{persistSession:false,autoRefreshToken:false}});
   const {data:roleRows,error:roleError}=await admin.from("user_roles").select("role").eq("user_id",user.id);if(roleError)throw roleError;
   const roles=(roleRows||[]).map((r:{role:string})=>r.role),isAdmin=roles.includes("admin")||roles.includes("manager");
-  if(!isAdmin)return reply({error:"You do not have permission"},403);
+  // 3 Dec 2026: a Zone Admin (public.zone_admins, one per zone) may only update their own zone's orders and request
+  // price changes. The database functions check the zone again, so this is not the only safeguard.
+  let zoneIds:string[]=[];
+  if(!isAdmin){const {data:za,error:zaError}=await admin.from("zone_admins").select("zone_id").eq("user_id",user.id);if(zaError)throw zaError;zoneIds=(za||[]).map((z:{zone_id:string})=>z.zone_id);if(!zoneIds.length)return reply({error:"You do not have permission"},403);}
   const body=await req.json();
+  const knownError=(e:{code?:string,message?:string},fallback:string)=>reply({error:["22023","42501","P0002"].includes(e.code??"")?e.message:fallback},e.code==="42501"?403:409);
+  if(!isAdmin){
+   if(body.action==="order_status"){
+    if(!uuid(body.order_id)||typeof body.status!=="string")return reply({error:"Invalid order update"},400);
+    const {data:o,error:oError}=await admin.from("orders").select("delivery_zone_id").eq("id",body.order_id).maybeSingle();if(oError)throw oError;
+    if(!o||!zoneIds.includes(o.delivery_zone_id))return reply({error:"This order is not in your zone"},403);
+    const {data,error}=await admin.rpc("admin_update_order_status",{p_actor_id:user.id,p_order_id:body.order_id,p_status:body.status,p_reason:typeof body.reason==="string"?body.reason.slice(0,500):null});
+    if(error)return knownError(error,"Order status could not be updated");
+    return reply({success:true,result:data});
+   }
+   if(body.action==="submit_price_change"){
+    if(!uuid(body.zone_id)||!zoneIds.includes(body.zone_id))return reply({error:"Choose your own zone"},403);
+    if(!uuid(body.variant_id)||!Number.isInteger(body.new_price_paise)||body.new_price_paise<=0||body.new_price_paise>10000000)return reply({error:"Enter a valid new price"},400);
+    const {data,error}=await admin.rpc("zone_submit_price_change",{p_actor_id:user.id,p_zone_id:body.zone_id,p_variant_id:body.variant_id,p_new_price_paise:body.new_price_paise,p_reason:typeof body.reason==="string"?body.reason.slice(0,500):""});
+    if(error)return knownError(error,"The price change could not be submitted");
+    return reply({success:true,result:data});
+   }
+   return reply({error:"Zone Admins can only update their own zone's orders and request price changes"},403);
+  }
+  // Super Admin only (role admin): assign or remove Zone Admins and approve price changes. Managers cannot.
+  if(["assign_zone_admin","remove_zone_admin","list_zone_admins","decide_price_change"].includes(body.action)&&!roles.includes("admin"))return reply({error:"Only a Super Admin can do this"},403);
+  if(body.action==="assign_zone_admin"){
+   const email=typeof body.email==="string"?body.email.trim().toLowerCase():"";
+   if(!uuid(body.zone_id)||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return reply({error:"Choose a zone and enter the person's email"},400);
+   const {data:person,error:lookupError}=await admin.from("profiles").select("id").eq("email",email).maybeSingle();if(lookupError)throw lookupError;
+   if(!person?.id)return reply({error:"No account uses this email. Ask the person to sign up first."},404);
+   const {data,error}=await admin.rpc("admin_assign_zone_admin",{p_actor_id:user.id,p_zone_id:body.zone_id,p_user_id:person.id});
+   if(error)return knownError(error,"The Zone Admin could not be assigned");
+   return reply({success:true,result:data});
+  }
+  if(body.action==="remove_zone_admin"){
+   if(!uuid(body.zone_id))return reply({error:"Choose a zone"},400);
+   const {data,error}=await admin.rpc("admin_remove_zone_admin",{p_actor_id:user.id,p_zone_id:body.zone_id,p_reason:typeof body.reason==="string"?body.reason.slice(0,500):null});
+   if(error)return knownError(error,"The Zone Admin could not be removed");
+   return reply({success:true,result:data});
+  }
+  if(body.action==="list_zone_admins"){
+   const {data:rows,error}=await admin.from("zone_admins").select("zone_id,user_id,assigned_at");if(error)throw error;
+   const ids=[...new Set((rows||[]).map((r:{user_id:string})=>r.user_id))];
+   const {data:people,error:peopleError}=ids.length?await admin.from("profiles").select("id,full_name,email").in("id",ids):{data:[],error:null};if(peopleError)throw peopleError;
+   return reply({zone_admins:(rows||[]).map((r:{zone_id:string,user_id:string,assigned_at:string})=>{const p=(people||[]).find((x:{id:string})=>x.id===r.user_id);return {...r,name:p?.full_name||null,email:p?.email||null};})});
+  }
+  if(body.action==="decide_price_change"){
+   if(!uuid(body.request_id)||typeof body.approve!=="boolean")return reply({error:"Choose a request and a decision"},400);
+   const {data,error}=await admin.rpc("admin_decide_price_change",{p_actor_id:user.id,p_request_id:body.request_id,p_approve:body.approve,p_note:typeof body.note==="string"?body.note.slice(0,500):null});
+   if(error)return knownError(error,"The decision could not be saved");
+   return reply({success:true,result:data});
+  }
   if(body.action==="inventory_adjust"){
    if(!uuid(body.variant_id)||typeof body.delta!=="number"||!Number.isFinite(body.delta)||body.delta===0||Math.abs(body.delta)>100000)return reply({error:"Enter a valid stock adjustment"},400);
    const {data,error}=await admin.rpc("admin_adjust_inventory",{p_actor_id:user.id,p_variant_id:body.variant_id,p_delta:body.delta,p_notes:typeof body.notes==="string"?body.notes.slice(0,500):null});

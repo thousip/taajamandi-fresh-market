@@ -5,8 +5,8 @@ Branch `feature/instant-advance-delivery`. QA Supabase only. Production unchange
 ## Automated suites (all executed on 2 Dec 2026)
 | Suite | Passed | Failed |
 |---|---|---|
-| Database (PGlite: all migrations + rollbacks) | 87 | 0 |
-| Storefront (jsdom) | 127 | 0 |
+| Database (PGlite: all migrations + rollbacks) | 94 | 0 |
+| Storefront (jsdom) | 130 | 0 |
 | Policies + PWA | 6 | 0 |
 | Staff app | 10 | 0 |
 | env-config | 8 | 0 |
@@ -14,7 +14,7 @@ Branch `feature/instant-advance-delivery`. QA Supabase only. Production unchange
 | Notification placeholder | 3 | 0 |
 | SMS hook (mocked) | 8 | 0 |
 | vitest | 30 | 0 |
-| **Total** | **289** | **0** |
+| **Total** | **299** | **0** |
 
 ## Coverage of the requested scenarios
 | Area | Scenario | Result |
@@ -34,19 +34,27 @@ Branch `feature/instant-advance-delivery`. QA Supabase only. Production unchange
 | Mixed | One payment, two orders, one fee, combined free-delivery rule, duplicate checkout, separate tracking (IA 6–9, 14–18) | Pass |
 | Mixed | Coupons | Not supported for mixed baskets: the UI hides the coupon box and explains why. Single-mode baskets keep coupons (existing tests pass) |
 | Security | Other customer's offer and checkout invisible; server-only functions; no client writes; price and limit tampering refused (IA 19, AC 10) | Pass |
-| Security | Zone Admin cross-zone tests | **Blocked:** Zone Admin not built (awaiting your decision) |
+| Zone Admin | One per zone; only a Super Admin assigns or removes; audited; no client writes (ZA 1) | Pass |
+| Zone Admin | Sees only own-zone orders and lines; no profiles, payments, audit log, stock, prices or settings (ZA 2) | Pass |
+| Zone Admin | Status changes only for own zone; cannot cancel a paid order; access ends on removal; managers unchanged (ZA 3) | Pass |
+| Zone Admin | Slots: add and edit own zone only, no delete, no zone fee changes (ZA 4) | Pass |
+| Zone Admin | Price request → Super Admin approval; stale approval refused; managers cannot approve (ZA 5) | Pass |
+| Zone Admin | Rollback refuses while assignments exist; leaves orders, slots and prices untouched (ZA rollback) | Pass |
+| Zone Admin | Screens: zone-only tabs and orders, slot and price forms, Super Admin assign/approve, no tab for managers (3 storefront tests) | Pass |
 | Payment | Real Razorpay test-mode payment | **Skipped by the owner (2 Dec 2026).** Not run. Payment verification logic is covered by the offline tests above; a real test-mode payment must still be run before online payments go live |
 
 ## Executed on QA (not only offline)
 - Three migrations applied. Function grants checked.
 - `create_checkout_group` smoke test inside a rolled-back transaction; nothing kept, verified afterwards.
-- Edge Functions deployed: `create-order` v10, `payment-ops` v29, `admin-ops` v30. Unauthenticated calls return 401.
+- Edge Functions deployed: `create-order` v10, `payment-ops` v29, `admin-ops` v31. Unauthenticated calls return 401.
+- Zone Admin migration applied (3 Dec); function grants checked (server-only); security advisor shows no new warnings; no Zone Admin assigned.
 - Browser checks on the local QA build: Instant tile first, `/instant` page, delivery selector, separate Instant and Advance lines, grouped basket. One QA account's basket was briefly used and restored to empty.
 - Performance measurements: see PERFORMANCE_AUDIT.md.
 
 ## Known limitations
 - Coupons only on single-delivery baskets.
-- Stock is store-wide, not per zone (decision in ZONE_INVENTORY_ARCHITECTURE.md).
+- Stock and prices are store-wide, not per zone (decision in ZONE_INVENTORY_ARCHITECTURE.md).
+- Zone Admin was checked by automated tests and on QA (permissions, advisor, 401 without sign-in). No real Zone Admin account was created, so the screens were not tried with a signed-in Zone Admin.
 - A group refund marks both child orders with the group's refund status.
 - Minimum order is checked per child order (all QA zones have a minimum of 0).
 - The Pane screenshots were unreliable this session, so browser checks were verified by reading the page.
