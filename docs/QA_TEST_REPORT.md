@@ -6,15 +6,15 @@ Branch `feature/instant-advance-delivery`. QA Supabase only. Production unchange
 | Suite | Passed | Failed |
 |---|---|---|
 | Database (PGlite: all migrations + rollbacks) | 95 | 0 |
-| Storefront (jsdom) | 136 | 0 |
+| Storefront (jsdom) | 140 | 0 |
 | Policies + PWA | 6 | 0 |
 | Staff app | 10 | 0 |
 | env-config | 8 | 0 |
-| Razorpay helpers | 10 | 0 |
+| Razorpay helpers | 11 | 0 |
 | Notification placeholder | 3 | 0 |
 | SMS hook (mocked) | 8 | 0 |
 | vitest | 30 | 0 |
-| **Total** | **306** | **0** |
+| **Total** | **311** | **0** |
 
 ## Coverage of the requested scenarios
 | Area | Scenario | Result |
@@ -42,6 +42,9 @@ Branch `feature/instant-advance-delivery`. QA Supabase only. Production unchange
 | Zone Admin | Rollback refuses while assignments exist; leaves orders, slots and prices untouched (ZA rollback) | Pass |
 | Zone Admin | Screens: zone-only tabs and orders, slot and price forms, Super Admin assign/approve, no tab for managers (3 storefront tests) | Pass |
 | UI (4 Dec) | Clean header and staff tools in Account; gift modal (no alert); gift checkout says Continue to payment; branded loader with Try again; one delivery zone with areas (see UI_CORRECTIONS_2026-12-04.md) | Pass |
+| Categories (5 Dec) | Exactly six tiles in order; fixed grid (3 × 2 phone, 6 desktop, no horizontal scroll); each opens its page; empty and coming-soon states; other categories linked | Pass |
+| Basket (5 Dec) | Switch on every line; switching keeps quantity and moves only that line; impossible mode disabled with reason; same size in both modes; combining without duplicates; refresh restores modes and quantities | Pass |
+| Payment UI (5 Dec) | Methods listed from the Razorpay account; failed config check not cached; online hidden without config | Pass |
 | Payment | Real Razorpay test-mode payment | **Skipped by the owner (2 Dec 2026).** Not run. Payment verification logic is covered by the offline tests above; a real test-mode payment must still be run before online payments go live |
 
 ## Executed on QA (not only offline)
