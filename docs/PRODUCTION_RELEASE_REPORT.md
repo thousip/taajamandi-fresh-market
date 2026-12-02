@@ -1,58 +1,103 @@
 # Production release report (5 Dec 2026)
 
-**Status: PARTLY RELEASED. Stopped safely, waiting for a decision from the owner.**
+**Status: RELEASED. The whole branch `feature/instant-advance-delivery` is live on tajjamandi.in, as approved by the owner.**
 
-Production Supabase `qebdpjzhbqzjbvjqeztl`. Website tajjamandi.in is still on `main` 162ab0f and is unchanged.
+- Production Supabase: `qebdpjzhbqzjbvjqeztl`.
+- `main` was fast-forwarded 162ab0f → ee56320 (no force push).
+- Vercel production deployment: `dpl_am4DGt7nq8JhmGHLYwSjJ9LCuV2h`.
 
-## Done in production
-1. **Checks before release:**
-   - production schema compared with QA: every function, column, policy and trigger matched QA's state before these migrations (no drift);
-   - production Edge Functions match `main`.
-2. **Backup:** the production project is on the Supabase free plan (no downloadable backups). So before any change:
-   - the tables the migrations touch were exported (orders, order lines, payments, carts, basket lines, bulk offers, settings, zones, slots, stock);
-   - every table was fingerprinted.
-   - Location: `Desktop\taajamandi-backups\prod-before-release-2026-12-02\` (outside the repository; it contains customer data, so keep it private).
-   - The pre-release schema is in `supabase/rollback/*.sql`.
-3. **Migrations applied to production:**
-   - `instant_advance_checkout` (basket delivery modes, checkout groups, group payments, Advance bookings);
-   - `auto_confirm_bargain_orders` (auto-confirmation ON, booking limits, prepaid bulk orders, dry-run notification log);
-   - `hot_path_indexes`.
-4. **Checks after the migrations:**
-   - every table without a new column has exactly the same content fingerprint as before;
-   - row counts are unchanged everywhere except one new setting, `auto_confirm_orders` = on;
-   - no order was modified (latest order update is still 28 Nov);
-   - security advisor: no new issues;
-   - live site loads (200);
-   - `create-order`, `payment-ops` and `admin-ops` refuse unsigned calls (401).
-5. **Compatibility:** the current live website and functions keep working with these migrations. Old basket lines have no delivery mode, which is supported, and checkout uses the same functions.
+## Approvals
+- First, the storefront, basket and payment fixes were approved for release.
+- The Zone Admin migration was then refused by the safety check as outside that scope, and the release paused.
+- The owner then approved **"Release whole branch"**. That includes:
+  - Instant + Advance checkout;
+  - auto-confirmation;
+  - prepaid bulk orders;
+  - Zone Admin;
+  - the 4 Dec UI corrections;
+  - the zone-combining tool;
+  - the 5 Dec storefront and payment fixes.
 
-## Not done: why it stopped
-- The next migration, `zone_admins` (Zone Admin, built 3 Dec), was **refused by the safety check**. Zone Admin is not part of this task's approved scope.
-- The website and function code on the branch also contain that unapproved work: Zone Admin screens, and the 4 Dec UI corrections (header, gift popup, loader, single-zone tools).
-- So deploying the functions and merging to `main` would release more than this task approved. I stopped rather than work around the check.
+## Checks before release
+- **Schema:** production schema compared with QA. Every function, column, policy and trigger matched QA's state before these migrations (no drift). Production Edge Functions matched `main`.
+- **Backup:** production is on the Supabase free plan, with no downloadable backups. So before any change:
+  - the affected tables were exported (orders, order lines, payments, carts, basket lines, bulk offers, settings, zones, slots, stock);
+  - every table was fingerprinted.
+  - Location: `Desktop\taajamandi-backups\prod-before-release-2026-12-02\`, outside the repository. It contains customer data, so keep it private.
+  - The pre-release schema is in `supabase/rollback/*.sql`.
+- **Tests:** all 311 automated tests passed (database 95, storefront 140, policies and PWA 6, staff 10, env 8, Razorpay 11, notifications 3, SMS 8, vitest 30).
 
-## What is needed to finish (choose one)
-- **A. Release the whole branch.** The owner explicitly approves Zone Admin and the 4 Dec UI corrections for production too. Then:
-  1. apply `zone_admins` and `merge_delivery_zones`;
-  2. deploy `create-order`, `payment-ops` (with methods) and `admin-ops`;
-  3. fast-forward `main` to the branch (Vercel deploys tajjamandi.in);
-  4. run the smoke tests.
-  - Nobody becomes a Zone Admin, and production zones are not combined, unless the owner does it in Admin.
-- **B. Scoped release only.** I prepare a release branch without Zone Admin and the zone-combining tools, re-test it, then deploy the functions and that branch.
+## What was released
+**Database migrations (in this order):**
+1. `instant_advance_checkout`
+2. `auto_confirm_bargain_orders` (auto-confirmation ON)
+3. `hot_path_indexes`
+4. `zone_admins` (nobody assigned)
+5. `merge_delivery_zones` (function only; production's 7 zones were NOT combined)
+
+**Edge Functions:**
+
+| Function | Production version | Note |
+|---|---|---|
+| `create-order` | v15 | group and bulk modes |
+| `payment-ops` | v9 | group payments, payment methods from Razorpay; bundle identical to QA v30 |
+| `admin-ops` | v13 | allocation, Zone Admin, combine zones; bundle identical to QA v32 |
+
+`razorpay-webhook`, Razorpay secrets and every other production setting are unchanged.
+
+## Checks after release
+- **Data:**
+  - every table without a new column has exactly the same content fingerprint as before;
+  - row counts are unchanged except one new setting (`auto_confirm_orders` = on);
+  - no order was modified (11 orders).
+- **Security:**
+  - the advisor shows no new issues;
+  - every new write function can only be called by the server (service role);
+  - Zone Admin and price-request tables are read-only for signed-in users and closed to anonymous users;
+  - nobody is a Zone Admin.
+- **Function access:** `create-order`, `payment-ops` and `admin-ops` refuse calls without a sign-in (401).
+
+## Smoke tests on tajjamandi.in (no sign-in, no orders, no payments)
+- Site serves commit ee56320 with environment `production` (project `qebdpjzhbqzjbvjqeztl`). Live about 40 s after the push.
+- Pages return 200 in 0.6–1.4 s: `/`, `/instant`, `/vegetables`, `/fruits`, `/exotics`, `/milk`, `/meat`, `/staff.html`, `/packer`.
+- **Homepage at phone width (375 px):**
+  - exactly six tiles: Instant (132 today), Veggies (38), Fruits (58), Exotics (20), Milk and Meat (Coming soon);
+  - two rows, no horizontal overflow;
+  - "More: Leafy greens, Herbs & more";
+  - header shows only the logo, with the bottom bar below;
+  - no Admin button in the header;
+  - start-up screen cleared;
+  - 133 products, 7 delivery areas;
+  - no console errors.
+- **Guest basket** (this browser only, emptied afterwards): an Instant line switched to Advance kept its quantity. The basket showed "Advance booking · From Thursday, 3 December · pick the date at checkout", delivery ₹30, total ₹70.
+
+## Not verified
+- **A real payment in production.** Not done, as instructed; the owner will place an original customer order.
+- **Signed-in checkout in production.** Not done, to avoid creating orders. Covered by automated tests and QA.
+- **Production zones.** Still 7 separate active zones. Checkout asks the customer to choose one, as before. To make it one zone, a Super Admin uses Admin → Settings → Combine into one zone.
 
 ## Rollback
-- Website: redeploy the previous Vercel production deployment (`main` 162ab0f).
-- Database: `supabase/rollback/20261202100000_*` then `20261201100000_*`. These refuse while checkout groups or bulk orders exist.
-- Indexes: drop them (see `supabase/rollback/20261202110000_hot_path_indexes_rollback.sql`).
+- **Website:** in Vercel, promote the previous production deployment (`taajamandi-m020mu361`, commit 162ab0f).
+- **Functions:** redeploy from `main@162ab0f`:
+  - `create-order` (v14 code);
+  - `payment-ops` (v8 code);
+  - `admin-ops` (v12 code).
+- **Database:** rollback files in `supabase/rollback/`, newest first. Each refuses while it would lose data (assigned Zone Admins, checkout groups, bulk orders).
 
-## Customer payment test (after the release is finished)
-1. On tajjamandi.in, sign in and add one Instant item and one Advance item (use the switch in the basket).
-2. Checkout: share GPS, choose the area, pick an Advance date, choose **Pay online** (the methods listed come from your Razorpay account), and pay a small amount.
-3. Expected:
-   - one payment;
+## Customer payment test (please do this now)
+1. On tajjamandi.in (phone), sign in.
+2. Add one item with **Instant** and one with **Advance**; use the switch on each basket line.
+3. Checkout:
+   1. Share GPS location and choose your area.
+   2. Pick an Advance date.
+   3. Choose **Pay online now**. The methods listed after it come from your Razorpay account.
+   4. Pay a small amount.
+4. Expected:
+   - one Razorpay payment;
    - the confirmation shows two orders;
-   - both show "paid" in My orders;
-   - Admin shows them as confirmed (Instant) and confirmed or "Awaiting stock" (Advance);
+   - My orders shows both as paid;
+   - Admin → Orders shows Instant confirmed and Advance confirmed (or "Awaiting stock" if that size is out of stock);
    - the Razorpay dashboard shows one captured payment.
-4. Refund it from Razorpay if it was only a test; the refund webhook marks both orders refunded.
-5. Do not claim payments work until this has been done.
+5. If it was only a test, refund it in Razorpay. The refund webhook marks both orders refunded.
+6. Also try one **Cash on Delivery** order. It should be confirmed automatically.
+7. Until step 4 has been seen working, do not treat online payments as verified.
