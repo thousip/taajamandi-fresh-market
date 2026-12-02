@@ -11,6 +11,7 @@ $('localityBtn').addEventListener('click',checkHomeServiceability);
 $('bargainOverlay').addEventListener('click',e=>{if(e.target.id==='bargainOverlay')closeBargain();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('bargainOverlay').classList.contains('open'))closeBargain();});
 $('categories').addEventListener('click',e=>{const b=e.target.closest('[data-cat]');if(!b)return;setCategory(b.dataset.cat);});
+$('catMore')?.addEventListener('click',e=>{const b=e.target.closest('[data-cat]');if(!b)return;setCategory(b.dataset.cat);});
 window.addEventListener('popstate',()=>{if(location.pathname.replace(/[/]+$/,'')==='/account'){if(session)showProfile({push:false});else setCategory('all',{push:false});return;}setCategory(categoryFromPath(location.pathname)||'all',{push:false});});
 {const initialCat=categoryFromPath(location.pathname);if(initialCat){activeCat=initialCat;applyCategoryMeta();showView('category');}}
 $('searchInput').addEventListener('input',e=>{searchTerm=e.target.value;renderGrid();});

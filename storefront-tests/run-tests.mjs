@@ -393,7 +393,7 @@ function makeFake({ session = null, roles = [], db = fixtures() } = {}) {
           return { data: { roles, profile: fake.db.profiles[0] }, error: null };
         if (fn === "payment-ops") {
           const a = opts.body?.action;
-          if (a === "config") return { data: { online_enabled: !!fake.onlineEnabled }, error: null };
+          if (a === "config") { if (fake.configFailures > 0) { fake.configFailures--; return { data: null, error: { message: "network" } }; } return { data: { online_enabled: !!fake.onlineEnabled, methods: fake.onlineEnabled ? fake.onlineMethods || [] : [] }, error: null }; }
           if (a === "start") return { data: { success: true, key_id: "rzp_test_fixture", razorpay_order_id: "order_FIXTURE01", amount: 4000, currency: "INR", order_number: "TM-TEST-0001" }, error: null };
           if (a === "reconcile") return { data: { success: true, checked: 1, paid: 0, expired: 0, waiting: 1, errors: 0, refund_needed: [{ order_number: "TM-PAID-CANCELLED" }] }, error: null };
           if (a === "verify") return { data: fake.verifyResult || { success: true, paid: true, payment_status: "paid" }, error: null };
@@ -2106,7 +2106,7 @@ test("favourites chip for signed-in customers; reorder adds available items at t
   db.orders = [{ id: uid(960), user_id: USER, status: "delivered", order_number: "TM-OLD", placed_at: "2026-11-01T00:00:00Z", payment_method: "cod", payment_status: "paid", subtotal_paise: 4000, delivery_fee_paise: 0, total_paise: 4000 }];
   db.order_items = [{ order_id: uid(960), variant_id: V.t1k, quantity: 2, promo_type: null }, { order_id: uid(960), variant_id: V.b1k, quantity: 1, promo_type: null }, { order_id: uid(960), variant_id: V.sp, quantity: 1, promo_type: "free_item" }];
   const { w, $, env } = await boot({ session: { user: { id: USER } }, db });
-  await until(() => $("categories").querySelector('[data-cat="fav"]'));
+  await until(() => $("categories").querySelectorAll(".cat-tile").length === 6); // Saved lives in Account, not in the six-tile grid
   await w.reorder(uid(960));
   const cart = JSON.parse(cartOf(w) || "{}");
   assert.equal(Object.keys(cart).length >= 0, true);
@@ -2789,4 +2789,101 @@ test("admin delivery zone: one zone card with editable name, its areas and 'boun
   await w.combineZones();
   const call = fake.invokes.find((i) => i.fn === "admin-ops" && i.body.action === "merge_delivery_zones");
   assert.deepEqual(JSON.parse(JSON.stringify(call.body)), { action: "merge_delivery_zones", zone_id: ZONE, name: "Main delivery zone" });
+});
+
+// ---------------- Six categories, basket delivery switch, payment methods (5 Dec 2026) ----------------
+function sixCatDb() {
+  const db = fixtures();
+  const FRUIT = uid(11), LEAFY = uid(12);
+  db.categories.push({ id: FRUIT, name: "Fruits", slug: "fruit", is_active: true, sort_order: 2 }, { id: LEAFY, name: "Leafy greens", slug: "leafy", is_active: true, sort_order: 3 });
+  db.products.find((p) => p.id === CAPSICUM).category_id = FRUIT; // a stand-in fruit
+  db.products.find((p) => p.id === SPINACH).category_id = LEAFY;
+  db.products.find((p) => p.id === CAPSICUM).instant_delivery_enabled = false;
+  return db;
+}
+
+test("categories: exactly six tiles in the required order, as a fixed grid; each opens its page; empty and coming-soon states", async () => {
+  const { w, $ } = await boot({ db: sixCatDb(), now: IA_NOW });
+  await until(() => cardOf($, "Tomato"));
+  const tiles = [...$("categories").querySelectorAll(".cat-tile")];
+  assert.deepEqual(tiles.map((t) => t.dataset.cat), ["instant", "veg", "fruit", "exotic", "milk", "meat"]);
+  assert.deepEqual(tiles.map((t) => t.querySelector(".cat-name").textContent), ["Instant", "Veggies", "Fruits", "Exotics", "Milk", "Meat"]);
+  assert.match(tiles[1].textContent, /2 items/, "Veggies counts its real products");
+  assert.match(tiles[3].textContent, /Coming soon/, "Exotics has no products in this store yet");
+  assert.equal($("categories").querySelector('[data-cat="fav"]'), null, "Saved is in Account, not in the six");
+  assert.match($("catMore").textContent, /Leafy greens/, "other categories stay reachable");
+  const css = readFileSync(path.join(path.dirname(htmlPath), "public", "css", "storefront.css"), "utf8");
+  assert.match(css, /\.categories \{ display: grid; grid-template-columns: repeat\(3, minmax\(0, 1fr\)\);[^}]*overflow: visible;/, "phones: 3 × 2 grid, no horizontal scroll");
+  assert.match(css, /@media \(min-width: 768px\) \{ \.categories \{ grid-template-columns: repeat\(6, minmax\(0, 1fr\)\)/, "desktop: one row of six");
+  assert.doesNotMatch(css, /\.categories \{[^}]*overflow-x: auto/);
+  for (const [slug, pathName] of [["instant", "/instant"], ["veg", "/vegetables"], ["fruit", "/fruits"], ["exotic", "/exotics"], ["milk", "/milk"], ["meat", "/meat"]]) {
+    w.setCategory("all");
+    $("categories").querySelector(`[data-cat="${slug}"]`).click();
+    assert.equal(w.location.pathname, pathName, slug);
+    assert.equal($("categoryView").hidden, false, slug);
+  }
+  w.setCategory("exotic");
+  assert.match($("categoryView").textContent, /No products in this category yet/);
+  const inst = w.filteredProducts("instant", "").map((p) => p.name);
+  assert.ok(!inst.includes("Capsicum"), "Instant lists only Instant-enabled products with stock");
+  assert.ok(inst.includes("Tomato"));
+});
+
+test("basket: every line has an Instant/Advance switch; switching moves only that line and keeps its quantity; impossible modes are disabled with a reason", async () => {
+  const db = fixtures();
+  db.products.find((p) => p.id === CAPSICUM).instant_delivery_enabled = false;
+  const { w, $ } = await boot({ db, now: IA_NOW });
+  await w.changeQty(w.cartKey(V.t1k, "instant"), 1); await w.changeQty(w.cartKey(V.t1k, "instant"), 1);
+  await w.changeQty(w.cartKey(V.b250, "instant"), 1);
+  await w.changeQty(w.cartKey(V.c1k, "advance"), 1);
+  w.openCart();
+  const lineOf = (name) => [...$("cartItems").querySelectorAll(".cart-line")].find((l) => l.querySelector(".n").textContent === name);
+  assert.equal($("cartItems").querySelectorAll(".line-modes").length, 3, "a switch on every line");
+  assert.equal(lineOf("Tomato").querySelector('.line-mode.on').dataset.mode, "instant");
+  const capInstant = lineOf("Capsicum").querySelector('.line-mode[data-mode="instant"]');
+  assert.ok(capInstant.disabled);
+  assert.match(capInstant.title, /not offered/);
+  assert.match($("cartItems").querySelector('[data-group="advance"] .cart-group-head').textContent, /From .*pick the date at checkout/);
+  lineOf("Tomato").querySelector('.line-mode[data-mode="advance"]').click();
+  await until(() => basketKeys(w).includes(`${V.t1k}::advance`));
+  const cart = JSON.parse(cartOf(w));
+  assert.equal(cart[`${V.t1k}::advance`].qty, 2, "quantity kept");
+  assert.equal(cart[`${V.b250}::instant`].qty, 1, "the other Instant line did not change");
+  assert.equal(cart[`${V.t1k}::instant`], undefined);
+  // moving into a size that already has a line in that mode combines them (no duplicate line)
+  await w.changeQty(w.cartKey(V.t1k, "instant"), 1);
+  await w.setLineMode(w.cartKey(V.t1k, "instant"), "advance");
+  assert.equal(JSON.parse(cartOf(w))[`${V.t1k}::advance`].qty, 3);
+  assert.equal(basketKeys(w).filter((k) => k.startsWith(V.t1k)).length, 1);
+  assert.match($("cartFoot").textContent, /Total/);
+});
+
+test("basket: an Instant + Advance basket is restored after a refresh with both lines, modes and quantities", async () => {
+  const guestCart = { [`${V.t1k}::instant`]: { qty: 2, mode: "instant" }, [`${V.t1k}::advance`]: { qty: 1, mode: "advance" }, [`${V.b1k}::advance`]: { qty: 3, mode: "advance" } };
+  const { w, $ } = await boot({ guestCart, now: IA_NOW });
+  await until(() => basketKeys(w).length === 3);
+  const cart = JSON.parse(cartOf(w));
+  assert.deepEqual([cart[`${V.t1k}::instant`].qty, cart[`${V.t1k}::advance`].qty, cart[`${V.b1k}::advance`].qty], [2, 1, 3]);
+  w.openCart();
+  assert.deepEqual([...$("cartItems").querySelectorAll(".cart-group")].map((g) => g.dataset.group), ["instant", "advance"]);
+  assert.match($("cartFoot").textContent, /delivered separately, paid together, with one delivery fee/);
+});
+
+test("payment: the online option lists the methods the Razorpay account reports; a failed config check is not remembered as 'off'", async () => {
+  const fake = makeFake({ session: { user: { id: USER, email: "test@example.test" } } });
+  fake.onlineEnabled = true;
+  fake.onlineMethods = ["UPI", "Cards", "Net banking"];
+  fake.configFailures = 1;
+  const { w, $ } = await boot({ shared: fake });
+  w.openProductDetails(TOMATO);
+  await w.addDetailToBasket();
+  await w.openCheckout();
+  assert.equal($("pay_online"), null, "a failed check shows no online option this time");
+  await w.openCheckout();
+  assert.ok($("pay_online"), "asked again: online payment offered");
+  assert.match($("checkoutBody").querySelector('label[for="pay_online"]').textContent, /Pay online now · UPI, Cards, Net banking/);
+  fake.onlineMethods = [];
+  w.eval("onlinePayCache = null; onlinePayMethods = []");
+  await w.openCheckout();
+  assert.match($("checkoutBody").querySelector('label[for="pay_online"]').textContent, /secure Razorpay checkout/, "no list from Razorpay: nothing is invented");
 });

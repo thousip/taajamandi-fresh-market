@@ -3,7 +3,7 @@
 //   start / verify / abandon accept { group_id } instead of { order_id }; reconcile syncs each open group once.
 //   A child order of a group cannot be paid on its own.
 // Actions (all need a signed-in user; the gateway also checks the JWT):
-//   config     -> { online_enabled } (never returns secrets)
+//   config     -> { online_enabled, methods } (never returns secrets; methods = labels the Razorpay account has enabled)
 //   start      -> creates (or reuses) the Razorpay order for the customer's own unpaid online order, for the total the
 //                 SERVER calculated, and returns only what Razorpay Checkout needs (public key id, order id, amount)
 //   verify     -> checks the checkout signature AND fetches the payment from Razorpay; only then records it
@@ -15,6 +15,7 @@
 // RAZORPAY_KEY_SECRET; live keys are refused unless TAAJA_ALLOW_LIVE_PAYMENTS=true (owner decision, production).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { paymentsConfigured, verifyPaymentSignature } from "./razorpay.ts";
+import { enabledMethodLabels } from "./methods.ts";
 
 const PAYMENT_WINDOW_MINUTES = 30; // unpaid online orders older than this are expired by reconcile
 const cors = {
@@ -48,6 +49,24 @@ async function razorpay(method: string, path: string, keyId: string, keySecret: 
   const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data };
 }
+// Payment methods enabled on the Razorpay account (5 Dec 2026), cached for 10 minutes per instance. A slow or failed
+// lookup never blocks checkout: it returns [] and the website shows a generic online-payment option.
+let methodsCache: { at: number; labels: string[] } | null = null;
+async function accountMethods(keyId: string, keySecret: string): Promise<string[]> {
+  if (methodsCache && Date.now() - methodsCache.at < 10 * 60 * 1000) return methodsCache.labels;
+  try {
+    const res = await fetch("https://api.razorpay.com/v1/methods", {
+      headers: { Authorization: "Basic " + btoa(`${keyId}:${keySecret}`) },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return [];
+    const labels = enabledMethodLabels(await res.json().catch(() => null));
+    if (labels.length) methodsCache = { at: Date.now(), labels };
+    return labels;
+  } catch {
+    return [];
+  }
+}
 const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 Deno.serve(async (req) => {
@@ -71,7 +90,7 @@ Deno.serve(async (req) => {
     const keySecret = Deno.env.get("RAZORPAY_KEY_SECRET") ?? "";
     const configured = paymentsConfigured(keyId, keySecret, Deno.env.get("TAAJA_ALLOW_LIVE_PAYMENTS"));
 
-    if (body.action === "config") return reply({ online_enabled: configured });
+    if (body.action === "config") return reply(configured ? { online_enabled: true, methods: await accountMethods(keyId, keySecret) } : { online_enabled: false, methods: [] });
     if (!configured) return reply({ error: "Online payment is not available yet. Please choose Cash on Delivery." }, 503);
 
     const apply = (source: string, rzpOrder: string, payment: Record<string, unknown>) => {

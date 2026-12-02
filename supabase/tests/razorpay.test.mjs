@@ -91,3 +91,14 @@ test("payment-ops ships the same Razorpay helper as the webhook (one tested impl
   const b = readFileSync(new URL("../functions/payment-ops/razorpay.ts", import.meta.url));
   assert.ok(a.equals(b));
 });
+
+// 5 Dec 2026: the payment methods shown at checkout come from the account (GET /v1/methods), never a fixed list.
+test("enabled payment methods: only what the account reports; unknown data gives nothing", async () => {
+  const { enabledMethodLabels } = await import("../functions/payment-ops/methods.ts");
+  const sample = { entity: "methods", card: true, debit_card: true, credit_card: true, netbanking: { HDFC: "HDFC Bank", ICIC: "ICICI Bank" }, wallet: { paytm: false, freecharge: true }, emi: false, upi: true, paylater: {} };
+  assert.deepEqual(enabledMethodLabels(sample), ["UPI", "Cards", "Net banking", "Wallets"]);
+  assert.deepEqual(enabledMethodLabels({ upi: true, card: false, netbanking: {}, wallet: { paytm: false } }), ["UPI"]);
+  assert.deepEqual(enabledMethodLabels(null), []);
+  assert.deepEqual(enabledMethodLabels("error"), []);
+  assert.deepEqual(enabledMethodLabels({ error: { code: "BAD_REQUEST_ERROR" } }), []);
+});

@@ -63,7 +63,7 @@ function renderCategoryGrid() {
   if (catState.sort === 'price-desc') list = [...list].sort((a, b) => price(b) - price(a));
   if (catState.sort === 'name') list = [...list].sort((a, b) => a.name.localeCompare(b.name));
   const count = $('catCount'); if (count) count.textContent = `${list.length} product${list.length === 1 ? '' : 's'}`;
-  grid.innerHTML = list.map(productCardHtml).join('') || `<div class="empty" style="grid-column:1/-1">${catState.q || catState.inStock || catState.sameDay ? 'Nothing matches these filters.' : activeCat === 'fav' ? 'You have not saved anything yet. Tap Save on a product to keep it here.' : 'No products in this category yet.'}</div>`;
+  grid.innerHTML = list.map(productCardHtml).join('') || `<div class="empty" style="grid-column:1/-1">${catState.q || catState.inStock || catState.sameDay ? 'Nothing matches these filters.' : activeCat === 'fav' ? 'You have not saved anything yet. Tap Save on a product to keep it here.' : activeCat === 'instant' ? 'Nothing is available for Instant delivery right now. You can still book Veggies, Fruits and Exotics for Advance delivery.' : 'No products in this category yet. Please check back soon.'}</div>`;
 }
 function skeletonCards(n) { return Array.from({ length: n }, () => '<div class="card skeleton" aria-hidden="true"><div class="card-media"></div><div class="card-body"><span class="sk-line w70"></span><span class="sk-line w40"></span><span class="sk-line w55"></span></div></div>').join(''); }
 
@@ -161,7 +161,7 @@ function uiSkeletons() {
   const grid = $('productGrid');
   if (grid && grid.getAttribute('aria-busy') === 'true' && !grid.querySelector('.skeleton')) grid.insertAdjacentHTML('afterbegin', skeletonCards(8));
   const cats = $('categories');
-  if (cats && !cats.children.length) cats.innerHTML = Array.from({ length: 5 }, () => '<div class="cat-tile skeleton" aria-hidden="true"><span class="cat-media"></span><span class="sk-line w55"></span></div>').join('');
+  if (cats && !cats.children.length) cats.innerHTML = Array.from({ length: 6 }, () => '<div class="cat-tile skeleton" aria-hidden="true"><span class="cat-media"></span><span class="sk-line w55"></span></div>').join('');
 }
 function uiReveal() {
   if (!('IntersectionObserver' in window) || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
