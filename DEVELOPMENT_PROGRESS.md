@@ -24,8 +24,8 @@ Resume here in a fresh session. QA Supabase only: `tcdpbutitfrtunarhxhz`. Produc
 - Others unchanged: policies+PWA 6, staff 10, env 8, Razorpay 10, SMS 8 (needs SW_DIR), notifications 3, vitest 30
 
 ## Blockers / needs the owner
-- Razorpay **test** keys on QA to test a real (test-mode) payment end to end.
+- Real Razorpay test-mode payment tests: **skipped by the owner (2 Dec 2026).** Not run; must be run before payments go live.
 - Decision: Zone Admin build (see ZONE_INVENTORY_ARCHITECTURE.md, ADMIN_PERMISSION_MATRIX.md).
 
 ## Exact next action
-Waiting for the owner: Razorpay test keys on QA (then run the payment tests in docs/QA_TEST_REPORT.md marked Blocked), and the Zone Admin decision. All safe QA work is done.
+Waiting for the owner: the Zone Admin decision and review of the preview. Real payment tests were skipped by the owner and remain a pre-launch requirement for online payments. All safe QA work is done.

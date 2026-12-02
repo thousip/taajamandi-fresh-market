@@ -35,7 +35,7 @@ Branch `feature/instant-advance-delivery`. QA Supabase only. Production unchange
 | Mixed | Coupons | Not supported for mixed baskets: the UI hides the coupon box and explains why. Single-mode baskets keep coupons (existing tests pass) |
 | Security | Other customer's offer and checkout invisible; server-only functions; no client writes; price and limit tampering refused (IA 19, AC 10) | Pass |
 | Security | Zone Admin cross-zone tests | **Blocked:** Zone Admin not built (awaiting your decision) |
-| Payment | Real Razorpay test-mode payment | **Blocked:** no QA test keys |
+| Payment | Real Razorpay test-mode payment | **Skipped by the owner (2 Dec 2026).** Not run. Payment verification logic is covered by the offline tests above; a real test-mode payment must still be run before online payments go live |
 
 ## Executed on QA (not only offline)
 - Three migrations applied. Function grants checked.

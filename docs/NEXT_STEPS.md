@@ -1,7 +1,7 @@
 # Next steps (2 Dec 2026)
 
 ## Needs you
-1. **Razorpay test keys on QA.** Add them to the QA function secrets and set up the test webhook (see API_SETUP_GUIDE.md). Then I can test single, mixed and bulk payments end to end.
+1. **Real payment tests: skipped by you (2 Dec 2026).** Before online payments go live, add Razorpay test keys on QA and run single, mixed and bulk test-mode payments (see API_SETUP_GUIDE.md).
 2. **Zone Admin.** Confirm the recommendation: build it together with zone stock when a second dispatch point opens (see ADMIN_PERMISSION_MATRIX.md).
 3. **Advance booking limits.** Choose a limit per size in Admin, or leave it blank (unlimited). Today nothing is limited.
 4. **Auto-confirmation in production.** It is on in QA. Production will need your approval at release.
